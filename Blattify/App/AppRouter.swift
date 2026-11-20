@@ -7,12 +7,14 @@ enum Route: Hashable {
     case history(Plant)
     case archive
     case settings
+    case homes
+    case home(Home)
 
     /// The plant shown by this route, if any.
     var plant: Plant? {
         switch self {
         case .plant(let plant), .history(let plant): plant
-        case .archive, .settings: nil
+        case .archive, .settings, .homes, .home: nil
         }
     }
 }
@@ -29,6 +31,8 @@ struct NewPlantRequest: Identifiable {
     let id = UUID()
     var presetCode: PlantCode?
     var cutting: CuttingSource?
+    /// Home the new plant is created in; `nil` uses the personal home.
+    var home: Home?
 }
 
 /// Owns navigation and app-wide presentations so plants can be opened from anywhere
@@ -48,23 +52,50 @@ final class AppRouter {
     var isImporting = false
     var importSummary: ImportSummary?
 
+    /// The home shown in the plant list (persisted).
+    var selectedHomeID: UUID? {
+        didSet {
+            defaults.set(selectedHomeID?.uuidString, forKey: Self.selectedHomeKey)
+        }
+    }
+    /// The currently shown home, kept up to date by the plant list.
+    var selectedHome: Home?
+
     /// Plant created in the form; its QR label opens once the form sheet is dismissed.
     private var createdPlant: Plant?
     /// Code recognized by the scanner; handled once the scanner is dismissed.
     private var scannedCode: PlantCode?
+    @ObservationIgnored private let defaults: UserDefaults
+    private static let selectedHomeKey = "selectedHomeID"
 
-    /// Shows the plant's profile as the only screen above the home list.
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        selectedHomeID = defaults.string(forKey: Self.selectedHomeKey).flatMap(UUID.init(uuidString:))
+    }
+
+    func selectHome(_ home: Home) {
+        selectedHomeID = home.id
+        selectedHome = home
+    }
+
+    /// Shows the plant's profile as the only screen above the home list,
+    /// switching to the plant's home so going back shows its list.
     func showPlant(_ plant: Plant) {
+        if let home = plant.home, home.id != selectedHomeID {
+            selectHome(home)
+        }
         path = [.plant(plant)]
     }
 
+    /// New plants go into the selected home (if editable).
     func createPlant(presetCode: PlantCode? = nil) {
-        newPlantRequest = NewPlantRequest(presetCode: presetCode)
+        newPlantRequest = NewPlantRequest(presetCode: presetCode, home: selectedHome.flatMap { $0.canEdit() ? $0 : nil })
     }
 
-    /// Opens the new-plant form prefilled from a cutting of `parent`.
+    /// Opens the new-plant form prefilled from a cutting of `parent`, in the parent's home if possible.
     func createPlant(fromCutting event: PlantEvent, of parent: Plant) {
-        newPlantRequest = NewPlantRequest(cutting: CuttingSource(parent: parent, event: event))
+        let home = parent.home.flatMap { $0.canEdit() ? $0 : nil }
+        newPlantRequest = NewPlantRequest(cutting: CuttingSource(parent: parent, event: event), home: home)
     }
 
     /// Leaves all screens showing `plant`, then deletes it once the navigation animation is done
@@ -104,7 +135,8 @@ final class AppRouter {
 
         do {
             let snapshot = try await BackupImporter.readArchive(at: copy)
-            importSummary = try BackupImporter.merge(snapshot, into: modelContext)
+            let home = selectedHome.flatMap { $0.canEdit() ? $0 : nil }
+            importSummary = try BackupImporter.merge(snapshot, into: modelContext, home: home)
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -142,11 +174,14 @@ final class AppRouter {
         open(code, in: modelContext)
     }
 
-    /// Opens the plant with `code`, or reports it as unknown.
-    /// With several matches (sync collision) the oldest plant is opened.
+    /// Opens the plant with `code` in any home, or reports it as unknown.
+    /// With several matches (sync collision or same code in homes of different owners) a plant in
+    /// the selected home is preferred, otherwise the oldest one is opened.
     func open(_ code: PlantCode, in modelContext: ModelContext) {
         let matches = (try? modelContext.plants(withCode: code.rawValue)) ?? []
-        if let plant = matches.min(by: { $0.createdAt < $1.createdAt }) {
+        let inSelectedHome = matches.filter { $0.home?.id == selectedHomeID }
+        let candidates = inSelectedHome.isEmpty ? matches : inSelectedHome
+        if let plant = candidates.min(by: { $0.createdAt < $1.createdAt }) {
             showPlant(plant)
         } else {
             unknownCode = code

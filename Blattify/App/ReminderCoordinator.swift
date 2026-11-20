@@ -45,11 +45,16 @@ final class ReminderCoordinator {
     private func reschedule() async {
         let active = PlantStatus.active.rawValue
         let descriptor = FetchDescriptor<Plant>(predicate: #Predicate { $0.statusRaw == active && $0.wateringIntervalDays != nil })
-        guard let plants = try? container.mainContext.fetch(descriptor) else { return }
+        guard let allPlants = try? container.mainContext.fetch(descriptor) else { return }
+        // Reminders can be switched off per home on this device.
+        let plants = allPlants.filter { $0.home?.remindersEnabled ?? true }
+        let includeHome = Set(plants.compactMap { $0.home?.id }).count > 1
 
         let inputs = plants.compactMap { plant -> WateringReminderPlanner.PlantInput? in
             guard let dueDay = plant.nextWateringDate() else { return nil }
-            return WateringReminderPlanner.PlantInput(id: plant.id, name: plant.name, dueDay: dueDay)
+            let name = HomeRules.reminderName(plantName: plant.name, homeName: plant.home?.displayName,
+                                              includeHome: includeHome)
+            return WateringReminderPlanner.PlantInput(id: plant.id, name: name, dueDay: dueDay)
         }
         let duePlantIDs = Set(plants.filter { $0.isWateringDue() }.map(\.id))
         let reminders = WateringReminderPlanner.reminders(for: inputs,

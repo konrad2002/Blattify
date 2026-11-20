@@ -21,12 +21,17 @@ struct ContentView: View {
                         ArchiveView()
                     case .settings:
                         SettingsView()
+                    case .homes:
+                        HomesView()
+                    case .home(let home):
+                        HomeDetailView(home: home)
                     }
                 }
         }
         .environment(router)
         .sheet(item: $router.newPlantRequest, onDismiss: router.newPlantSheetDismissed) { request in
-            PlantFormView(plant: nil, presetCode: request.presetCode, cutting: request.cutting) { plant in
+            PlantFormView(plant: nil, presetCode: request.presetCode, cutting: request.cutting,
+                          initialHome: request.home) { plant in
                 router.didCreate(plant)
             }
         }

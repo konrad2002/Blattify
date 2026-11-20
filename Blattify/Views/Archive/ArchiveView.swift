@@ -2,14 +2,21 @@ import SwiftUI
 import SwiftData
 
 /// Plants that were given away or died, grouped by status.
+/// Shows the archive of the selected home.
 struct ArchiveView: View {
     @Environment(\.modelContext) private var modelContext
-    @Query private var plants: [Plant]
+    @Environment(AppRouter.self) private var router
+    @Query private var allPlants: [Plant]
     @State private var errorMessage: String?
 
     init() {
         let active = PlantStatus.active.rawValue
-        _plants = Query(filter: #Predicate<Plant> { $0.statusRaw != active }, sort: \Plant.name)
+        _allPlants = Query(filter: #Predicate<Plant> { $0.statusRaw != active }, sort: \Plant.name)
+    }
+
+    private var plants: [Plant] {
+        guard let home = router.selectedHome else { return allPlants }
+        return allPlants.filter { $0.home == home }
     }
 
     var body: some View {
@@ -23,10 +30,12 @@ struct ArchiveView: View {
                                 ArchiveRow(plant: plant)
                             }
                             .swipeActions(edge: .trailing) {
-                                Button("Restore", systemImage: "arrow.uturn.backward") {
-                                    restore(plant)
+                                if plant.canEdit {
+                                    Button("Restore", systemImage: "arrow.uturn.backward") {
+                                        restore(plant)
+                                    }
+                                    .tint(.green)
                                 }
-                                .tint(.green)
                             }
                         }
                     } header: {
@@ -93,5 +102,6 @@ private struct ArchiveRow: View {
     NavigationStack {
         ArchiveView()
     }
+    .environment(AppRouter(defaults: UserDefaults(suiteName: "preview") ?? .standard))
     .modelContainer(SampleData.makePreviewContainer())
 }

@@ -22,12 +22,15 @@ struct PlantHistoryView: View {
                             EventRow(event: event)
                         }
                         .buttonStyle(.plain)
+                        .disabled(!plant.canEdit)
                         .swipeActions(edge: .trailing) {
-                            Button("Delete", systemImage: "trash", role: .destructive) {
-                                delete(event)
-                            }
-                            Button("Edit", systemImage: "pencil") {
-                                edit(event)
+                            if plant.canEdit {
+                                Button("Delete", systemImage: "trash", role: .destructive) {
+                                    delete(event)
+                                }
+                                Button("Edit", systemImage: "pencil") {
+                                    edit(event)
+                                }
                             }
                         }
                     }

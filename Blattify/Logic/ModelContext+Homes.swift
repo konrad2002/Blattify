@@ -39,6 +39,37 @@ extension ModelContext {
         return home
     }
 
+    /// Creates a new home owned by the user.
+    @discardableResult
+    func createHome(named name: String) throws -> Home {
+        let home = Home(name: name.trimmingCharacters(in: .whitespacesAndNewlines))
+        insert(home)
+        try save()
+        return home
+    }
+
+    /// Deletes a home with all its plants. Their codes stay blocked (retired in the personal home),
+    /// because printed labels may still exist.
+    func deleteHome(_ home: Home) throws {
+        guard !home.isPersonal || !home.isOwnedByMe else { return }
+        let personal = try ensurePersonalHome()
+        let codes = (home.plants ?? []).map(\.code) + (home.retiredCodes ?? []).map(\.code)
+        let known = Set((personal.retiredCodes ?? []).map(\.code))
+        for code in Set(codes) where !code.isEmpty && !known.contains(code) {
+            let retired = RetiredPlantCode(code: code)
+            insert(retired)
+            retired.home = personal
+        }
+        // Cuttings in other homes keep existing without their parent.
+        for plant in home.plants ?? [] {
+            for child in plant.children ?? [] where child.home != home {
+                child.parent = nil
+            }
+        }
+        delete(home)
+        try save()
+    }
+
     /// All homes, personal home first, then by name.
     func allHomes() throws -> [Home] {
         try fetch(FetchDescriptor<Home>()).sorted { lhs, rhs in

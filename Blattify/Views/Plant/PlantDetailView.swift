@@ -31,15 +31,17 @@ struct PlantDetailView: View {
                     .listRowBackground(Color.clear)
             }
 
-            Section {
-                QuickActionsView(
-                    onWater: { logQuickly(.watering, wateringKind: $0) },
-                    onNewLeaf: { logQuickly(.newLeaf) },
-                    onForm: { eventFormRequest = EventFormRequest(kind: $0) },
-                    onPest: { infestationFormRequest = InfestationFormRequest() }
-                )
-                .listRowInsets(EdgeInsets())
-                .listRowBackground(Color.clear)
+            if plant.canEdit {
+                Section {
+                    QuickActionsView(
+                        onWater: { logQuickly(.watering, wateringKind: $0) },
+                        onNewLeaf: { logQuickly(.newLeaf) },
+                        onForm: { eventFormRequest = EventFormRequest(kind: $0) },
+                        onPest: { infestationFormRequest = InfestationFormRequest() }
+                    )
+                    .listRowInsets(EdgeInsets())
+                    .listRowBackground(Color.clear)
+                }
             }
 
             KeyFactsSection(plant: plant)
@@ -133,6 +135,7 @@ struct PlantDetailView: View {
         .navigationTitle(plant.name)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { toolbarContent }
+        .environment(\.canEditPlants, plant.canEdit)
     }
 
     @ToolbarContentBuilder
@@ -144,20 +147,24 @@ struct PlantDetailView: View {
                 Label("QR label", systemImage: "qrcode")
             }
         }
-        ToolbarItem(placement: .primaryAction) {
-            Menu {
-                Button("Edit", systemImage: "pencil") { isEditing = true }
-                if plant.isArchived {
-                    Button("Restore", systemImage: "arrow.uturn.backward") { restore() }
-                } else {
-                    Button("Archive…", systemImage: "archivebox") { isArchiving = true }
+        if plant.canEdit {
+            ToolbarItem(placement: .primaryAction) {
+                Menu {
+                    Button("Edit", systemImage: "pencil") { isEditing = true }
+                    if plant.isArchived {
+                        Button("Restore", systemImage: "arrow.uturn.backward") { restore() }
+                    } else {
+                        Button("Archive…", systemImage: "archivebox") { isArchiving = true }
+                    }
+                    if plant.canDelete {
+                        Divider()
+                        Button("Delete plant", systemImage: "trash", role: .destructive) {
+                            isConfirmingDelete = true
+                        }
+                    }
+                } label: {
+                    Label("More", systemImage: "ellipsis")
                 }
-                Divider()
-                Button("Delete plant", systemImage: "trash", role: .destructive) {
-                    isConfirmingDelete = true
-                }
-            } label: {
-                Label("More", systemImage: "ellipsis")
             }
         }
     }
@@ -179,6 +186,7 @@ struct PlantDetailView: View {
                         EventRow(event: event)
                     }
                     .buttonStyle(.plain)
+                    .disabled(!plant.canEdit)
                 }
                 NavigationLink(value: Route.history(plant)) {
                     Text("Show all entries (\(events.count))")

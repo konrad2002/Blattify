@@ -8,6 +8,7 @@ struct DayDetailView: View {
     let date: Date
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.canEditPlants) private var canEdit
     @State private var formRequest: EventFormRequest?
     @State private var infestationRequest: InfestationFormRequest?
 
@@ -29,6 +30,7 @@ struct DayDetailView: View {
                                 EventRow(event: event)
                             }
                             .buttonStyle(.plain)
+                            .disabled(!canEdit)
                         }
                     }
                 }
@@ -41,6 +43,7 @@ struct DayDetailView: View {
                                 InfestationRow(infestation: infestation)
                             }
                             .buttonStyle(.plain)
+                            .disabled(!canEdit)
                         }
                     }
                 }
@@ -51,8 +54,10 @@ struct DayDetailView: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }
                 }
-                ToolbarItem(placement: .primaryAction) {
-                    addMenu
+                if canEdit {
+                    ToolbarItem(placement: .primaryAction) {
+                        addMenu
+                    }
                 }
             }
             .sheet(item: $formRequest) { request in

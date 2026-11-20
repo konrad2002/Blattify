@@ -9,12 +9,15 @@ struct PlantFormView: View {
     var presetCode: PlantCode? = nil
     /// Prefills a new plant grown from a cutting (parent, species, name, date).
     var cutting: CuttingSource? = nil
+    /// Home of a new plant; `nil` uses the personal home.
+    var initialHome: Home? = nil
     /// Called after a new plant was inserted.
     var onCreate: (Plant) -> Void = { _ in }
 
     @Environment(\.modelContext) private var modelContext
     @Environment(\.dismiss) private var dismiss
     @Query(sort: \Plant.name) private var allPlants: [Plant]
+    @Query(sort: \Home.createdAt) private var homes: [Home]
 
     @State private var code = ""
     @State private var name = ""
@@ -32,6 +35,8 @@ struct PlantFormView: View {
     @State private var errorMessage: String?
     @State private var didLoad = false
     @State private var notificationsDenied = false
+    @State private var home: Home?
+    @State private var isConfirmingMove = false
     @FocusState private var isSpeciesFocused: Bool
     @Environment(\.openURL) private var openURL
 
@@ -50,6 +55,9 @@ struct PlantFormView: View {
             Form {
                 photoSection
                 detailsSection
+                if homeChoices.count > 1 {
+                    homeSection
+                }
                 acquiredSection
                 parentSection
                 reminderSection
@@ -65,9 +73,18 @@ struct PlantFormView: View {
                     Button("Cancel", role: .cancel) { dismiss() }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Save", action: save)
+                    Button("Save", action: confirmAndSave)
                         .disabled(!canSave)
                 }
+            }
+            .confirmationDialog(
+                Text("Move to \(home?.displayName ?? "")?"),
+                isPresented: $isConfirmingMove,
+                titleVisibility: .visible
+            ) {
+                Button("Move plant", action: save)
+            } message: {
+                Text("The plant moves with all its entries and photos. Everyone with access to this home can see it.")
             }
             .onAppear(perform: loadIfNeeded)
             .onChange(of: photoItem) { _, item in
@@ -151,6 +168,33 @@ struct PlantFormView: View {
                 Text("The code is generated automatically and printed on the plant's QR label.")
             }
         }
+    }
+
+    private var homeSection: some View {
+        Section {
+            Picker("Home", selection: $home) {
+                ForEach(homeChoices) { choice in
+                    Text(choice.displayName).tag(Optional(choice))
+                }
+            }
+        } footer: {
+            if !isNew && home != plant?.home {
+                Text("The plant moves with all its entries and photos.")
+            }
+        }
+    }
+
+    /// For a new plant: all editable homes. For an existing plant: its home plus the homes it can move to.
+    private var homeChoices: [Home] {
+        let sorted = homes.sorted { lhs, rhs in
+            if lhs.isOwnedByMe != rhs.isOwnedByMe { return lhs.isOwnedByMe }
+            if lhs.isPersonal != rhs.isPersonal { return lhs.isPersonal }
+            return lhs.displayName.localizedStandardCompare(rhs.displayName) == .orderedAscending
+        }
+        if let plant {
+            return HomeRules.moveTargets(for: plant.home, among: sorted)
+        }
+        return sorted.filter { $0.canEdit() }
     }
 
     private var acquiredSection: some View {
@@ -238,7 +282,9 @@ struct PlantFormView: View {
             wateringIntervalDays = plant.wateringIntervalDays ?? 7
             notes = plant.notes
             photoData = plant.profilePhoto
+            home = plant.home
         } else {
+            home = initialHome ?? homes.first { $0.isPersonal && $0.isOwnedByMe }
             do {
                 let usedCodes = try modelContext.usedPlantCodes()
                 if let presetCode, !usedCodes.contains(presetCode.rawValue) {
@@ -286,6 +332,15 @@ struct PlantFormView: View {
         photoItem = nil
     }
 
+    /// Moving an existing plant into a home other people can see needs a confirmation.
+    private func confirmAndSave() {
+        if let plant, let home, home != plant.home, HomeRules.isVisibleToOthers(home) {
+            isConfirmingMove = true
+        } else {
+            save()
+        }
+    }
+
     private func save() {
         let target = plant ?? Plant(code: code, name: trimmedName)
         target.name = trimmedName
@@ -298,8 +353,10 @@ struct PlantFormView: View {
 
         if isNew {
             modelContext.insert(target)
-            target.home = try? modelContext.personalHome()
+            target.home = home ?? (try? modelContext.personalHome())
             cutting?.event.resultingPlantID = target.id
+        } else if let home, home != target.home, HomeRules.canMove(from: target.home, to: home) {
+            target.home = home
         }
         do {
             try modelContext.save()

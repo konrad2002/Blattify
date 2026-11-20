@@ -22,10 +22,12 @@ enum PlantSort: String, CaseIterable {
     }
 }
 
-/// Home screen: searchable list or grid of all active plants.
+/// Home screen: searchable list or grid of the active plants of the selected home.
+/// With more than one home, the title becomes a menu to switch homes.
 struct PlantListView: View {
     @Environment(AppRouter.self) private var router
-    @Query private var plants: [Plant]
+    @Query private var allPlants: [Plant]
+    @Query private var homes: [Home]
 
     @AppStorage("homeLayout") private var layout: HomeLayout = .list
     @AppStorage("homeSort") private var sort: PlantSort = .name
@@ -34,12 +36,39 @@ struct PlantListView: View {
 
     init() {
         let active = PlantStatus.active.rawValue
-        _plants = Query(filter: #Predicate<Plant> { $0.statusRaw == active })
+        _allPlants = Query(filter: #Predicate<Plant> { $0.statusRaw == active })
     }
+
+    private var sortedHomes: [Home] {
+        homes.sorted { lhs, rhs in
+            let lhsFirst = lhs.isPersonal && lhs.isOwnedByMe
+            let rhsFirst = rhs.isPersonal && rhs.isOwnedByMe
+            if lhsFirst != rhsFirst { return lhsFirst }
+            if lhs.isOwnedByMe != rhs.isOwnedByMe { return lhs.isOwnedByMe }
+            return lhs.displayName.localizedStandardCompare(rhs.displayName) == .orderedAscending
+        }
+    }
+
+    private var selectedHome: Home? {
+        HomeRules.resolveSelection(router.selectedHomeID, in: sortedHomes)
+    }
+
+    /// Active plants of the selected home.
+    private var plants: [Plant] {
+        guard let selectedHome else { return allPlants }
+        return allPlants.filter { $0.home == selectedHome }
+    }
+
+    private var canEdit: Bool { selectedHome?.canEdit() ?? true }
 
     var body: some View {
         content
-            .navigationTitle("Plants")
+            .navigationTitle(selectedHome?.displayName ?? String(localized: "Plants"))
+            .toolbarTitleMenu {
+                if homes.count > 1 {
+                    homeMenu
+                }
+            }
             .searchable(text: $searchText, prompt: Text("Name, species or code"))
             .toolbar { toolbarContent }
             .sheet(isPresented: $isEnteringCode) {
@@ -47,6 +76,32 @@ struct PlantListView: View {
                     router.showPlant(plant)
                 }
             }
+            .onChange(of: selectedHome, initial: true) { _, home in
+                router.selectedHome = home
+            }
+    }
+
+    @ViewBuilder
+    private var homeMenu: some View {
+        ForEach(sortedHomes) { home in
+            Button {
+                router.selectHome(home)
+            } label: {
+                let due = HomeRules.dueCount(in: home)
+                if home == selectedHome {
+                    Label(home.displayName, systemImage: "checkmark")
+                } else {
+                    Text(home.displayName)
+                }
+                if due > 0 {
+                    Text("^[\(due) plant](inflect: true) need water")
+                }
+            }
+        }
+        Divider()
+        Button("Manage homes…", systemImage: "house") {
+            router.path.append(.homes)
+        }
     }
 
     @ViewBuilder
@@ -56,10 +111,16 @@ struct PlantListView: View {
             ContentUnavailableView {
                 Label("No plants yet", systemImage: "leaf")
             } description: {
-                Text("Add your first plant to start tracking its care.")
+                if canEdit {
+                    Text("Add your first plant to start tracking its care.")
+                } else {
+                    Text("There are no plants in this home yet.")
+                }
             } actions: {
-                Button("Create first plant") { router.createPlant() }
-                    .buttonStyle(.glassProminent)
+                if canEdit {
+                    Button("Create first plant") { router.createPlant() }
+                        .buttonStyle(.glassProminent)
+                }
             }
         } else if visiblePlants.isEmpty {
             ContentUnavailableView.search(text: searchText)
@@ -104,6 +165,9 @@ struct PlantListView: View {
                 Button("Archive", systemImage: "archivebox") {
                     router.path.append(.archive)
                 }
+                Button("Homes", systemImage: "house") {
+                    router.path.append(.homes)
+                }
                 Button("Settings", systemImage: "gearshape") {
                     router.path.append(.settings)
                 }
@@ -123,12 +187,14 @@ struct PlantListView: View {
                 Label("Enter code", systemImage: "number")
             }
         }
-        ToolbarSpacer(.fixed, placement: .topBarTrailing)
-        ToolbarItem(placement: .topBarTrailing) {
-            Button {
-                router.createPlant()
-            } label: {
-                Label("New plant", systemImage: "plus")
+        if canEdit {
+            ToolbarSpacer(.fixed, placement: .topBarTrailing)
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    router.createPlant()
+                } label: {
+                    Label("New plant", systemImage: "plus")
+                }
             }
         }
     }
@@ -173,6 +239,6 @@ struct PlantListView: View {
     NavigationStack {
         PlantListView()
     }
-    .environment(AppRouter())
+    .environment(AppRouter(defaults: UserDefaults(suiteName: "preview") ?? .standard))
     .modelContainer(SampleData.makePreviewContainer())
 }

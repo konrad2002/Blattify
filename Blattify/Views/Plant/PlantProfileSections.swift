@@ -4,6 +4,7 @@ import SwiftUI
 struct PlantHeader: View {
     let plant: Plant
     let showLabel: () -> Void
+    @Environment(\.canEditPlants) private var canEdit
 
     var body: some View {
         VStack(spacing: 12) {
@@ -31,6 +32,9 @@ struct PlantHeader: View {
                 .accessibilityHint(Text("Shows the QR label"))
                 if plant.isArchived {
                     StatusBadge(status: plant.status)
+                }
+                if !canEdit {
+                    ViewOnlyBadge()
                 }
                 if plant.hasActiveInfestation {
                     Label("Pests", systemImage: "ladybug.fill")
@@ -169,36 +173,45 @@ struct PestSection: View {
     let onAdd: () -> Void
     let onEdit: (PestInfestation) -> Void
     let onResolve: (PestInfestation) -> Void
+    @Environment(\.canEditPlants) private var canEdit
 
     var body: some View {
         let all = plant.infestations ?? []
         let active = all.filter(\.isActive).sorted { $0.startDate > $1.startDate }
         let resolved = all.filter { !$0.isActive }.sorted { $0.startDate > $1.startDate }
 
-        Section("Pests") {
-            ForEach(active) { infestation in
-                Button {
-                    onEdit(infestation)
-                } label: {
-                    InfestationRow(infestation: infestation)
+        if canEdit || !all.isEmpty {
+            Section("Pests") {
+                ForEach(active) { infestation in
+                    Button {
+                        onEdit(infestation)
+                    } label: {
+                        InfestationRow(infestation: infestation)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!canEdit)
+                    if canEdit {
+                        Button {
+                            onResolve(infestation)
+                        } label: {
+                            Label("Mark as resolved", systemImage: "checkmark.circle")
+                        }
+                    }
                 }
-                .buttonStyle(.plain)
-                Button {
-                    onResolve(infestation)
-                } label: {
-                    Label("Mark as resolved", systemImage: "checkmark.circle")
+                ForEach(resolved) { infestation in
+                    Button {
+                        onEdit(infestation)
+                    } label: {
+                        InfestationRow(infestation: infestation)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!canEdit)
                 }
-            }
-            ForEach(resolved) { infestation in
-                Button {
-                    onEdit(infestation)
-                } label: {
-                    InfestationRow(infestation: infestation)
+                if canEdit {
+                    Button(action: onAdd) {
+                        Label("Log pest infestation", systemImage: "plus")
+                    }
                 }
-                .buttonStyle(.plain)
-            }
-            Button(action: onAdd) {
-                Label("Log pest infestation", systemImage: "plus")
             }
         }
     }
