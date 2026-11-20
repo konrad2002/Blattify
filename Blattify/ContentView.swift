@@ -5,6 +5,7 @@ import SwiftData
 struct ContentView: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(NotificationHandler.self) private var notificationHandler
+    @Environment(LegacyMigrator.self) private var legacyMigrator
     @State private var router = AppRouter()
 
     var body: some View {
@@ -79,6 +80,18 @@ struct ContentView: View {
                     .glassEffect(in: .rect(cornerRadius: 20))
             }
         }
+        .overlay(alignment: .bottom) {
+            if legacyMigrator.showsMigrationNotice {
+                InfoToast(
+                    title: Text("Your plants are now organized in homes. Please update Blattify on all your iPhones."),
+                    systemImage: "house"
+                ) {
+                    withAnimation { legacyMigrator.showsMigrationNotice = false }
+                }
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .animation(.default, value: legacyMigrator.showsMigrationNotice)
         .onOpenURL { url in
             router.handle(url, in: modelContext)
         }
@@ -97,4 +110,5 @@ struct ContentView: View {
         .modelContainer(container)
         .environment(NotificationHandler())
         .environment(ReminderCoordinator(container: container))
+        .environment(LegacyMigrator(container: container))
 }

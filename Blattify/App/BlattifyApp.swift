@@ -8,6 +8,7 @@ struct BlattifyApp: App {
     private let modelContainer: ModelContainer?
     private let storeError: Error?
     private let reminderCoordinator: ReminderCoordinator?
+    private let legacyMigrator: LegacyMigrator?
     /// Must be the notification center's delegate before launch finishes to receive cold-start taps.
     @State private var notificationHandler: NotificationHandler
 
@@ -22,22 +23,28 @@ struct BlattifyApp: App {
             let container = try Persistence.makeContainer()
             modelContainer = container
             reminderCoordinator = ReminderCoordinator(container: container)
+            legacyMigrator = LegacyMigrator(container: container)
             storeError = nil
         } catch {
             modelContainer = nil
             reminderCoordinator = nil
+            legacyMigrator = nil
             storeError = error
         }
     }
 
     var body: some Scene {
         WindowGroup {
-            if let modelContainer, let reminderCoordinator {
+            if let modelContainer, let reminderCoordinator, let legacyMigrator {
                 ContentView()
                     .modelContainer(modelContainer)
                     .environment(reminderCoordinator)
                     .environment(notificationHandler)
-                    .task { reminderCoordinator.start() }
+                    .environment(legacyMigrator)
+                    .task {
+                        reminderCoordinator.start()
+                        await legacyMigrator.start()
+                    }
                     .onChange(of: scenePhase) { _, phase in
                         // Overdue reminders move to the next reminder time when the app comes back.
                         if phase == .active {

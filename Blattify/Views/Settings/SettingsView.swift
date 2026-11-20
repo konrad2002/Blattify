@@ -6,6 +6,8 @@ import SwiftData
 struct SettingsView: View {
     @Environment(ReminderCoordinator.self) private var reminders
     @Environment(AppRouter.self) private var router
+    @Environment(LegacyMigrator.self) private var legacyMigrator
+    @State private var isConfirmingLegacyCleanup = false
     @Environment(\.modelContext) private var modelContext
     @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var scenePhase
@@ -22,6 +24,9 @@ struct SettingsView: View {
             reminderSection
             dataSection
             iCloudSection
+            if legacyMigrator.state == .active {
+                legacySection
+            }
             Section {
                 Button("Change app language", systemImage: "globe", action: openSystemSettings)
             } footer: {
@@ -136,6 +141,51 @@ struct SettingsView: View {
         } footer: {
             if iCloudStatus == .noAccount {
                 Text("Your plants are stored on this iPhone only. Sign in to iCloud to sync them with your other devices.")
+            }
+        }
+    }
+
+    private var legacySection: some View {
+        Section {
+            Button(role: .destructive) {
+                isConfirmingLegacyCleanup = true
+            } label: {
+                HStack {
+                    Label("Delete old copy from iCloud", systemImage: "trash")
+                    Spacer()
+                    if legacyMigrator.isCleaningUp {
+                        ProgressView()
+                    }
+                }
+            }
+            .disabled(!legacyMigrator.canCleanUp || legacyMigrator.isCleaningUp)
+            .confirmationDialog(
+                "Delete old copy from iCloud?",
+                isPresented: $isConfirmingLegacyCleanup,
+                titleVisibility: .visible
+            ) {
+                Button("Delete old copy", role: .destructive) {
+                    Task {
+                        do {
+                            try await legacyMigrator.cleanUp()
+                        } catch {
+                            errorMessage = error.localizedDescription
+                        }
+                    }
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("Your plants stay in Blattify. iPhones that still run an old version of Blattify keep their data but stop syncing.")
+            }
+        } header: {
+            Text("Old iCloud data")
+        } footer: {
+            VStack(alignment: .leading, spacing: 6) {
+                if legacyMigrator.suggestsCleanup() {
+                    Text("No changes from older app versions arrived for a while. You can now delete the old copy to free up iCloud storage.")
+                        .fontWeight(.semibold)
+                }
+                Text("Blattify keeps reading data from older app versions until all your iPhones are updated. New entries made there are added; changes and deletions are not transferred, and older versions don't show data created with this version.")
             }
         }
     }
