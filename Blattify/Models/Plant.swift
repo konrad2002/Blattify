@@ -3,11 +3,11 @@ import SwiftData
 
 /// A plant in the user's collection.
 ///
-/// CloudKit requirements: every property is optional or has a default value,
-/// relationships are optional, and there are no unique constraints.
+/// Every property is optional or has a default value, relationships are optional and there are
+/// no unique constraints (CloudKit-friendly, uniqueness is enforced in app logic).
 @Model
 final class Plant {
-    var id: UUID = UUID()
+    @Attribute(.preserveValueOnDeletion) var id: UUID = UUID()
     /// Unique `XX-XX` code (see `PlantCode`). Uniqueness is enforced in app logic.
     var code: String = ""
     var name: String = ""
@@ -22,6 +22,11 @@ final class Plant {
     var wateringIntervalDays: Int?
     @Attribute(.externalStorage) var profilePhoto: Data?
     var createdAt: Date = Date.now
+    /// Last-writer-wins timestamp for sync conflicts.
+    var modifiedAt: Date = Date.now
+
+    /// The home this plant belongs to.
+    var home: Home?
 
     /// The plant this one was grown from as a cutting.
     var parent: Plant?
@@ -44,6 +49,7 @@ final class Plant {
         notes: String = "",
         wateringIntervalDays: Int? = nil,
         parent: Plant? = nil,
+        home: Home? = nil,
         createdAt: Date = .now
     ) {
         self.id = id
@@ -54,7 +60,9 @@ final class Plant {
         self.notes = notes
         self.wateringIntervalDays = wateringIntervalDays
         self.parent = parent
+        self.home = home
         self.createdAt = createdAt
+        self.modifiedAt = createdAt
     }
 }
 

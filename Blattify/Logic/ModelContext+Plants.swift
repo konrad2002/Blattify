@@ -39,7 +39,7 @@ extension ModelContext {
     /// handed out again; cuttings keep existing without a parent.
     func deletePermanently(_ plant: Plant) throws {
         if !plant.code.isEmpty {
-            insert(RetiredPlantCode(code: plant.code))
+            insert(RetiredPlantCode(code: plant.code, home: plant.home))
         }
         for child in plant.children ?? [] {
             child.parent = nil

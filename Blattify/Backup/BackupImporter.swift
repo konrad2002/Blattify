@@ -94,9 +94,11 @@ enum BackupImporter {
     /// 3. Events, infestations and photos are matched by `id`; missing ones are added, existing ones untouched.
     /// 4. Parent relations are resolved after all plants (only where the local plant has no parent).
     /// 5. A new plant whose code is already used (or retired) gets a newly generated code.
-    static func merge(_ snapshot: BackupSnapshot, into context: ModelContext) throws -> ImportSummary {
+    /// - Parameter home: Home for new plants and retired codes; defaults to the personal home.
+    static func merge(_ snapshot: BackupSnapshot, into context: ModelContext, home: Home? = nil) throws -> ImportSummary {
         try validate(snapshot.backup)
         var summary = ImportSummary()
+        let targetHome = try home ?? context.ensurePersonalHome()
 
         let localPlants = try context.fetch(FetchDescriptor<Plant>())
         let localByID = Dictionary(localPlants.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
@@ -132,6 +134,7 @@ enum BackupImporter {
             usedCodes.insert(code)
             let plant = Plant(id: dto.id, code: code, name: dto.name, createdAt: dto.createdAt)
             context.insert(plant)
+            plant.home = targetHome
             apply(dto, to: plant, files: snapshot.files)
             resolved[dto.id] = plant
             newPlantIDs.insert(dto.id)
@@ -204,7 +207,9 @@ enum BackupImporter {
         // Keep codes of plants deleted elsewhere blocked.
         let retired = Set(try context.fetch(FetchDescriptor<RetiredPlantCode>()).map(\.code))
         for code in Set(snapshot.backup.retiredCodes ?? []) where !retired.contains(code) {
-            context.insert(RetiredPlantCode(code: code))
+            let retiredCode = RetiredPlantCode(code: code)
+            context.insert(retiredCode)
+            retiredCode.home = targetHome
         }
 
         try context.save()

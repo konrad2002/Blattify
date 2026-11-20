@@ -4,7 +4,7 @@ import SwiftData
 /// A dated care event. Kind-specific fields are only set for the matching `kind`.
 @Model
 final class PlantEvent {
-    var id: UUID = UUID()
+    @Attribute(.preserveValueOnDeletion) var id: UUID = UUID()
     var date: Date = Date.now
     var kindRaw: String = EventKind.watering.rawValue
 
@@ -22,6 +22,10 @@ final class PlantEvent {
     var resultingPlantID: UUID?
 
     var note: String = ""
+    /// Last-writer-wins timestamp for sync conflicts.
+    var modifiedAt: Date = Date.now
+    /// Local only: name of the member who logged this event in a shared home.
+    var createdByName: String?
 
     @Relationship(deleteRule: .cascade, inverse: \EventPhoto.event)
     var photos: [EventPhoto]? = []

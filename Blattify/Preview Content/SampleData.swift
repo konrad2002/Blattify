@@ -8,6 +8,7 @@ enum SampleData {
         do {
             let container = try Persistence.makeContainer(inMemory: true)
             insert(into: container.mainContext)
+            insertSharedHomes(into: container.mainContext)
             return container
         } catch {
             fatalError("Could not create preview container: \(error)")
@@ -38,6 +39,10 @@ enum SampleData {
 
         let plants = [monstera, cutting, pothos, calathea, cactus]
         plants.forEach(context.insert)
+        let personalHome = try? context.ensurePersonalHome()
+        for plant in plants {
+            plant.home = personalHome
+        }
 
         // Regular waterings with rotating kinds over the last ~20 months.
         let kinds = WateringKind.allCases
@@ -73,5 +78,36 @@ enum SampleData {
         let resolvedPest = PestInfestation(pestType: .fungusGnats, startDate: daysAgo(180),
                                            resolvedDate: daysAgo(150), notes: "Yellow sticky traps")
         resolvedPest.plant = pothos
+    }
+
+    /// Adds a home I own and share with a plant sitter (access ends in 10 days) and a home
+    /// shared with me as view-only guest.
+    static func insertSharedHomes(into context: ModelContext, now: Date = .now) {
+        let calendar = Calendar.current
+        func days(_ offset: Int) -> Date {
+            calendar.date(byAdding: .day, value: offset, to: now) ?? now
+        }
+
+        let office = Home(name: "Office", createdAt: days(-90))
+        office.isShared = true
+        context.insert(office)
+        let sitter = HomeAccess(participantKey: "email:sam@example.com", displayName: "Sam", expiresAt: days(10))
+        context.insert(sitter)
+        sitter.home = office
+        let ficus = Plant(code: "FC-2B", name: "Ficus", species: "Ficus lyrata", wateringIntervalDays: 10,
+                          home: office, createdAt: days(-90))
+        context.insert(ficus)
+        PlantEvent(kind: .watering, date: days(-4), wateringKind: .soaked).plant = ficus
+
+        let flat = Home(name: "Anna's Flat", createdAt: days(-200))
+        flat.ownerName = "_anna"
+        flat.role = .viewer
+        flat.remindersEnabled = false
+        flat.lastFetchedAt = days(-1)
+        context.insert(flat)
+        let fern = Plant(code: "FN-8H", name: "Fern", species: "Nephrolepis exaltata", wateringIntervalDays: 3,
+                         home: flat, createdAt: days(-200))
+        context.insert(fern)
+        PlantEvent(kind: .watering, date: days(-2), wateringKind: .shower).plant = fern
     }
 }

@@ -298,6 +298,7 @@ struct PlantFormView: View {
 
         if isNew {
             modelContext.insert(target)
+            target.home = try? modelContext.personalHome()
             cutting?.event.resultingPlantID = target.id
         }
         do {

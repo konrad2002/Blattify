@@ -4,7 +4,7 @@ import SwiftData
 /// A pest infestation episode from `startDate` until `resolvedDate` (`nil` = still active).
 @Model
 final class PestInfestation {
-    var id: UUID = UUID()
+    @Attribute(.preserveValueOnDeletion) var id: UUID = UUID()
     var pestTypeRaw: String = PestType.other.rawValue
     /// Used when the pest type is `other`.
     var customPestName: String?
@@ -12,6 +12,8 @@ final class PestInfestation {
     var resolvedDate: Date?
     /// Treatments and observations.
     var notes: String = ""
+    /// Last-writer-wins timestamp for sync conflicts.
+    var modifiedAt: Date = Date.now
 
     @Relationship(deleteRule: .cascade, inverse: \EventPhoto.infestation)
     var photos: [EventPhoto]? = []
