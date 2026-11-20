@@ -82,6 +82,8 @@ struct HomesView: View {
 /// Name, plant count and sharing state of a home.
 struct HomeRow: View {
     let home: Home
+    @Environment(SyncCoordinator.self) private var sync
+    @Environment(NetworkMonitor.self) private var network
 
     var body: some View {
         HStack(spacing: 12) {
@@ -111,6 +113,9 @@ struct HomeRow: View {
                         .font(.caption)
                         .foregroundStyle(.orange)
                 }
+                Text(verbatim: sync.freshness(for: home, isOnline: network.isOnline).text())
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
         }
         .accessibilityElement(children: .combine)
@@ -118,9 +123,12 @@ struct HomeRow: View {
 }
 
 #Preview {
+    let container = SampleData.makePreviewContainer()
     NavigationStack {
         HomesView()
     }
     .environment(AppRouter(defaults: UserDefaults(suiteName: "preview") ?? .standard))
-    .modelContainer(SampleData.makePreviewContainer())
+    .environment(SyncCoordinator(container: container))
+    .environment(NetworkMonitor())
+    .modelContainer(container)
 }

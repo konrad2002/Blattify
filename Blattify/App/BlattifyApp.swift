@@ -10,6 +10,7 @@ struct BlattifyApp: App {
     private let reminderCoordinator: ReminderCoordinator?
     private let legacyMigrator: LegacyMigrator?
     private let syncCoordinator: SyncCoordinator?
+    private let networkMonitor = NetworkMonitor()
     /// Must be the notification center's delegate before launch finishes to receive cold-start taps.
     @State private var notificationHandler: NotificationHandler
 
@@ -48,16 +49,24 @@ struct BlattifyApp: App {
                     .environment(notificationHandler)
                     .environment(legacyMigrator)
                     .environment(syncCoordinator)
+                    .environment(networkMonitor)
                     .task {
                         UIApplication.shared.registerForRemoteNotifications()
+                        networkMonitor.start()
                         reminderCoordinator.start()
                         syncCoordinator.start()
                         await legacyMigrator.start()
                     }
                     .onChange(of: scenePhase) { _, phase in
-                        // Overdue reminders move to the next reminder time when the app comes back.
-                        if phase == .active {
+                        switch phase {
+                        case .active:
+                            // Overdue reminders move to the next reminder time when the app comes back.
                             reminderCoordinator.setNeedsUpdate()
+                            Task { await syncCoordinator.fetchIfStale() }
+                        case .background:
+                            BackgroundRefresh.schedule()
+                        default:
+                            break
                         }
                     }
             } else {
@@ -68,5 +77,16 @@ struct BlattifyApp: App {
                 )
             }
         }
+        .backgroundTask(.appRefresh(BackgroundRefresh.identifier)) {
+            await refreshInBackground()
+        }
+    }
+
+    /// Runs when iOS grants background time.
+    private func refreshInBackground() async {
+        await MainActor.run { BackgroundRefresh.schedule() }
+        guard let syncCoordinator, let reminderCoordinator else { return }
+        await syncCoordinator.syncNow()
+        await reminderCoordinator.rescheduleNow()
     }
 }

@@ -117,4 +117,5 @@ struct ContentView: View {
         .environment(ReminderCoordinator(container: container))
         .environment(LegacyMigrator(container: container))
         .environment(SyncCoordinator(container: container))
+        .environment(NetworkMonitor())
 }

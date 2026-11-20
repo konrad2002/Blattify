@@ -132,6 +132,27 @@ final class SyncCoordinator {
         updatePendingCount()
     }
 
+    /// When the app comes back: fetch if the last fetch is older than five minutes.
+    func fetchIfStale(now: Date = .now) async {
+        guard isRunning else { return }
+        if let lastFetchDate, now.timeIntervalSince(lastFetchDate) < 5 * 60 { return }
+        await syncNow()
+    }
+
+    /// Freshness of one home's local copy.
+    func freshness(for home: Home, isOnline: Bool, now: Date = .now) -> SyncFreshness {
+        SyncFreshness.evaluate(
+            syncEnabled: isEnabled,
+            accountAvailable: accountStatus == .available,
+            isOnline: isOnline,
+            isFetching: isFetching,
+            lastFetch: home.lastFetchedAt ?? lastFetchDate,
+            pendingUploads: pendingUploadCount,
+            hasError: lastErrorMessage != nil,
+            now: now
+        )
+    }
+
     /// Asks the engines to send pending changes now (e.g. right after sharing).
     func sendNow() async throws {
         collectLocalChanges()

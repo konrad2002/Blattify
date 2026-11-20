@@ -38,6 +38,12 @@ final class ReminderCoordinator {
         }
     }
 
+    /// Reschedules immediately (background refresh, where a debounce could be cut short).
+    func rescheduleNow() async {
+        pendingUpdate?.cancel()
+        await reschedule()
+    }
+
     private func reschedule() async {
         let active = PlantStatus.active.rawValue
         let descriptor = FetchDescriptor<Plant>(predicate: #Predicate { $0.statusRaw == active && $0.wateringIntervalDays != nil })

@@ -26,8 +26,12 @@ enum PlantSort: String, CaseIterable {
 /// With more than one home, the title becomes a menu to switch homes.
 struct PlantListView: View {
     @Environment(AppRouter.self) private var router
+    @Environment(SyncCoordinator.self) private var sync
+    @Environment(NetworkMonitor.self) private var network
     @Query private var allPlants: [Plant]
     @Query private var homes: [Home]
+    /// Refreshed every minute so relative times like "updated 5 min ago" stay current.
+    @State private var now = Date.now
 
     @AppStorage("homeLayout") private var layout: HomeLayout = .list
     @AppStorage("homeSort") private var sort: PlantSort = .name
@@ -61,9 +65,27 @@ struct PlantListView: View {
 
     private var canEdit: Bool { selectedHome?.canEdit() ?? true }
 
+    /// "Updated 5 min ago" etc.; always for shared homes, otherwise only when something is wrong.
+    private var freshnessText: String {
+        guard let home = selectedHome else { return "" }
+        let freshness = sync.freshness(for: home, isOnline: network.isOnline, now: now)
+        let isShared = home.isShared || !home.isOwnedByMe
+        return freshness.isVisible(homeIsShared: isShared, now: now) ? freshness.text(now: now) : ""
+    }
+
     var body: some View {
         content
             .navigationTitle(selectedHome?.displayName ?? String(localized: "Plants"))
+            .navigationSubtitle(freshnessText)
+            .refreshable {
+                await sync.syncNow()
+            }
+            .task {
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .seconds(60))
+                    now = .now
+                }
+            }
             .toolbarTitleMenu {
                 if homes.count > 1 {
                     homeMenu
@@ -236,9 +258,12 @@ struct PlantListView: View {
 }
 
 #Preview {
+    let container = SampleData.makePreviewContainer()
     NavigationStack {
         PlantListView()
     }
     .environment(AppRouter(defaults: UserDefaults(suiteName: "preview") ?? .standard))
-    .modelContainer(SampleData.makePreviewContainer())
+    .environment(SyncCoordinator(container: container))
+    .environment(NetworkMonitor())
+    .modelContainer(container)
 }
