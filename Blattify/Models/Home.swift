@@ -16,9 +16,9 @@ final class Home {
     // MARK: Local-only (never synced)
 
     /// CloudKit zone name: `personal` for the personal home, otherwise `home-<uuid>`.
-    var zoneName: String = ""
+    @Attribute(.preserveValueOnDeletion) var zoneName: String = ""
     /// Owner of the zone; `CKCurrentUserDefaultName` (`__defaultOwner__`) for own homes.
-    var ownerName: String = Home.currentUserOwnerName
+    @Attribute(.preserveValueOnDeletion) var ownerName: String = Home.currentUserOwnerName
     var roleRaw: String = HomeRole.owner.rawValue
     /// Guest side: the end of my own access, if the owner limited it.
     var accessUntil: Date?

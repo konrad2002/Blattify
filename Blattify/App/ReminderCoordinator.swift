@@ -3,8 +3,9 @@ import Foundation
 import SwiftData
 
 /// Keeps watering notifications in sync with the data. Instead of hooking every place that changes
-/// a plant or logs a watering, it reschedules after any local save, any iCloud import, app launch,
-/// returning to the foreground and reminder-time changes (debounced).
+/// a plant or logs a watering, it reschedules after any save (local or applied by the sync engine,
+/// which saves through its own context), app launch, returning to the foreground and
+/// reminder-time changes (debounced).
 @Observable
 final class ReminderCoordinator {
     private let container: ModelContainer
@@ -20,11 +21,6 @@ final class ReminderCoordinator {
         observers = [
             Task { [weak self] in
                 for await _ in NotificationCenter.default.notifications(named: ModelContext.didSave).map({ _ in () }) {
-                    self?.setNeedsUpdate()
-                }
-            },
-            Task { [weak self] in
-                for await _ in NotificationCenter.default.notifications(named: .NSPersistentStoreRemoteChange).map({ _ in () }) {
                     self?.setNeedsUpdate()
                 }
             },

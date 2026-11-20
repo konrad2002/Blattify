@@ -13,6 +13,10 @@ final class SyncRecordMeta {
     var systemFields: Data?
     /// Record name of a parent that had not arrived yet when this record was applied.
     var pendingParentID: String?
+    /// Fingerprint of the photo the server has, so unchanged photos are not uploaded again.
+    var assetFingerprint: String?
+    /// Hash of the field values the server has, so unchanged records are not uploaded again.
+    var contentHash: String?
 
     init(recordName: String, zoneName: String, ownerName: String) {
         self.recordName = recordName

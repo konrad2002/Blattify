@@ -26,6 +26,8 @@ enum Persistence {
     nonisolated static let appAuthor = "app"
     /// Transaction author of changes applied by the sync engine; ignored when collecting local changes.
     nonisolated static let syncAuthor = "sync"
+    /// Transaction author of data copied from the old store; uploaded, but keeps its timestamps.
+    nonisolated static let legacyAuthor = "legacy"
 
     /// Location of the local store. A new file, so the old CloudKit-mirrored store stays untouched.
     nonisolated static var storeURL: URL {

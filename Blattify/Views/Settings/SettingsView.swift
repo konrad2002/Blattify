@@ -7,7 +7,10 @@ struct SettingsView: View {
     @Environment(ReminderCoordinator.self) private var reminders
     @Environment(AppRouter.self) private var router
     @Environment(LegacyMigrator.self) private var legacyMigrator
+    @Environment(SyncCoordinator.self) private var sync
+    @Query private var homes: [Home]
     @State private var isConfirmingLegacyCleanup = false
+    @State private var isConfirmingSyncOff = false
     @Environment(\.modelContext) private var modelContext
     @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var scenePhase
@@ -43,6 +46,7 @@ struct SettingsView: View {
         .task(id: scenePhase) {
             notificationsDenied = await ReminderScheduler.isDenied()
             iCloudStatus = try? await CKContainer(identifier: Persistence.cloudKitContainerIdentifier).accountStatus()
+            await sync.refreshAccountAndEngines()
         }
         .fileImporter(isPresented: $isChoosingImportFile, allowedContentTypes: [.blattifyBackup]) { result in
             switch result {
@@ -124,9 +128,35 @@ struct SettingsView: View {
 
     private var iCloudSection: some View {
         Section {
+            Toggle("iCloud Sync", systemImage: "icloud", isOn: syncEnabledBinding)
             switch iCloudStatus {
             case .available:
-                Label("Syncing with iCloud", systemImage: "checkmark.icloud")
+                if sync.isEnabled {
+                    LabeledContent("Last synced") {
+                        if sync.isFetching || sync.isSending {
+                            Text("Updating…")
+                        } else if let date = sync.lastFetchDate {
+                            Text(date, format: .relative(presentation: .named))
+                        } else {
+                            Text("Never")
+                        }
+                    }
+                    if sync.pendingUploadCount > 0 {
+                        LabeledContent("Waiting to upload", value: sync.pendingUploadCount.formatted())
+                    }
+                    if let error = sync.lastErrorMessage {
+                        Label {
+                            Text(verbatim: error)
+                        } icon: {
+                            Image(systemName: "exclamationmark.icloud")
+                        }
+                        .foregroundStyle(.orange)
+                    }
+                    Button("Sync now", systemImage: "arrow.triangle.2.circlepath") {
+                        Task { await sync.syncNow() }
+                    }
+                    .disabled(sync.isFetching || sync.isSending)
+                }
             case .noAccount:
                 Label("Not signed in to iCloud", systemImage: "xmark.icloud")
             case .restricted, .temporarilyUnavailable:
@@ -141,6 +171,33 @@ struct SettingsView: View {
         } footer: {
             if iCloudStatus == .noAccount {
                 Text("Your plants are stored on this iPhone only. Sign in to iCloud to sync them with your other devices.")
+            } else if !sync.isEnabled {
+                Text("Your plants are stored on this iPhone only.")
+            } else {
+                Text("Your plants are synced with your other devices in the background and stay available offline.")
+            }
+        }
+        .confirmationDialog(
+            "Turn off iCloud Sync?",
+            isPresented: $isConfirmingSyncOff,
+            titleVisibility: .visible
+        ) {
+            Button("Turn off", role: .destructive) { sync.setEnabled(false) }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Your plants stay on this iPhone. Shared homes stay visible but won't update any more.")
+        }
+    }
+
+    private var syncEnabledBinding: Binding<Bool> {
+        Binding {
+            sync.isEnabled
+        } set: { isEnabled in
+            let hasSharedHomes = homes.contains { $0.isShared || !$0.isOwnedByMe }
+            if !isEnabled && hasSharedHomes {
+                isConfirmingSyncOff = true
+            } else {
+                sync.setEnabled(isEnabled)
             }
         }
     }

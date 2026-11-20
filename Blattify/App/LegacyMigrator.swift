@@ -140,7 +140,9 @@ final class LegacyMigrator {
         let now = Date.now
         do {
             var migratedIDs = loadMigratedIDs()
-            let summary = try Self.merge(from: legacyContainer.mainContext, into: container.mainContext,
+            let context = ModelContext(container)
+            context.author = Persistence.legacyAuthor
+            let summary = try Self.merge(from: legacyContainer.mainContext, into: context,
                                          migratedIDs: &migratedIDs)
             saveMigratedIDs(migratedIDs)
             if !summary.isEmpty {
