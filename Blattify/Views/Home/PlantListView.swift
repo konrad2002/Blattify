@@ -130,7 +130,7 @@ struct PlantListView: View {
                     Text(home.displayName)
                 }
                 if due > 0 {
-                    Text("^[\(due) plant](inflect: true) need water")
+                    Text("^[\(due) plant](inflect: true) to water")
                 }
             }
         }

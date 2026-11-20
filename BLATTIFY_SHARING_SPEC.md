@@ -462,6 +462,9 @@ Guest side: show "Access until 24 Dec" in `HomesView` and the title menu. After 
 - **Legacy merges keep timestamps:** the legacy merge saves with author `legacy`; its changes are uploaded but `modifiedAt` is not stamped, so newer edits from updated devices win conflicts.
 - **Server identity wins for homes:** a fetched home record always sets the local `Home.id` (homes are matched by zone), which resolves "personal home created on two devices".
 - **Live sync not yet verified:** the development simulator has no iCloud account; the two-device test from Phase 13 must be done with a signed-in device or simulator.
+- **Background refresh identifier:** `com.konradweiss.Blattify.refresh` (instead of `de.blattify.refresh`), matching the bundle identifier.
+- **Who logged it:** stored as `PlantEvent.createdByUserRecordName` (from `CKRecord.creatorUserRecordID`) and resolved to a name at display time via `HomeAccess` and `Home.ownerDisplayName`, so names stay current.
+- **Access records:** the owner ignores `HomeAccess` versions last modified by someone else (`lastModifiedUserRecordID`).
 - **Store files:** the new store is `Application Support/Blattify-v2.store`; the legacy store is SwiftData's default `Application Support/default.store`.
 - **Tests:** run from the `BlattifyTests` scheme (`xcodebuild test -scheme BlattifyTests`); the `Blattify` scheme has no test action.
 - **APIs to use (confirmed in documentation):** `CKSyncEngine` (one per database), `CKShare(recordZoneID:)`, `CKRecordNameZoneWideShare`, `CKShareTransferRepresentation` with `.prepareShare(container:allowedSharingOptions:preparationHandler:)` / `.existing(_:container:allowedSharingOptions:)`, `CKSystemSharingUIObserver`, `UIWindowSceneDelegate.windowScene(_:userDidAcceptCloudKitShareWith:)` and `UIScene.ConnectionOptions.cloudKitShareMetadata`, `navigationSubtitle(_:)`, `ModelContext.NotificationKey.historyTokens`.

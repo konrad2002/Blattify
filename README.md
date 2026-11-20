@@ -30,7 +30,9 @@
 - 🌱 **Cuttings** – create a new plant from a cutting and see the family tree
 - 🔔 **Reminders** – per-plant watering intervals with notifications
 - 🖨️ **Label printer** – print code + QR directly on a P22 Bluetooth label printer
-- ☁️ **iCloud sync** and `.blattify` backups for export and import
+- 🏠 **Homes & sharing** – group plants into homes and share a home with roommates or a plant sitter (permanently or until a date) – no login, just iCloud
+- ☁️ **iCloud sync** – works offline, syncs in the background and shows how fresh your data is
+- 📦 **Backups** – `.blattify` files for export and import
 
 ## Getting started
 
