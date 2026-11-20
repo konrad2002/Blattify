@@ -32,6 +32,7 @@ struct PlantListView: View {
     @Query private var homes: [Home]
     /// Refreshed every minute so relative times like "updated 5 min ago" stay current.
     @State private var now = Date.now
+    @State private var sharingHome: Home?
 
     @AppStorage("homeLayout") private var layout: HomeLayout = .list
     @AppStorage("homeSort") private var sort: PlantSort = .name
@@ -100,6 +101,19 @@ struct PlantListView: View {
             }
             .onChange(of: selectedHome, initial: true) { _, home in
                 router.selectedHome = home
+            }
+            .sheet(item: $sharingHome) { home in
+                InviteSheet(home: home)
+            }
+            .safeAreaInset(edge: .bottom) {
+                if let home = selectedHome, !home.isOwnedByMe, let end = home.accessUntil, end <= now {
+                    Label("Your access ended. The owner hasn't removed it yet, so you can only view the plants.",
+                          systemImage: "clock.badge.xmark")
+                        .font(.footnote)
+                        .padding(12)
+                        .glassEffect(in: .rect(cornerRadius: 16))
+                        .padding(.horizontal)
+                }
             }
     }
 
@@ -184,6 +198,11 @@ struct PlantListView: View {
                     }
                 }
                 Divider()
+                if let selectedHome, selectedHome.isOwnedByMe {
+                    Button("Share…", systemImage: "person.crop.circle.badge.plus") {
+                        sharingHome = selectedHome
+                    }
+                }
                 Button("Archive", systemImage: "archivebox") {
                     router.path.append(.archive)
                 }
@@ -264,6 +283,7 @@ struct PlantListView: View {
     }
     .environment(AppRouter(defaults: UserDefaults(suiteName: "preview") ?? .standard))
     .environment(SyncCoordinator(container: container))
+    .environment(ShareManager(container: container, sync: SyncCoordinator(container: container)))
     .environment(NetworkMonitor())
     .modelContainer(container)
 }

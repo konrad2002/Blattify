@@ -77,6 +77,47 @@ enum ReminderScheduler {
     }
 }
 
+// MARK: - Sharing notifications
+
+extension ReminderScheduler {
+    /// Guest side: the owner removed this user from a home.
+    static func notifyAccessEnded(homeName: String) {
+        post(identifier: "access-ended-\(homeName)",
+             title: String(localized: "Access ended"),
+             body: String(localized: "You no longer have access to “\(homeName)”."))
+    }
+
+    /// Owner side: a guest's time-limited access ended and was removed.
+    static func notifyGuestRemoved(guestName: String, homeName: String) {
+        post(identifier: "guest-removed-\(UUID().uuidString)",
+             title: String(localized: "Access ended"),
+             body: String(localized: "\(guestName)'s access to “\(homeName)” has ended."))
+    }
+
+    /// Owner side: an access ended long ago and needs a decision.
+    static func notifyLateExpiry(guestName: String, homeName: String, accessID: UUID) {
+        post(identifier: "late-expiry-\(accessID.uuidString)",
+             title: String(localized: "Access ended"),
+             body: String(localized: "\(guestName)'s access to “\(homeName)” ended a while ago. Tap to review."),
+             userInfo: [NotificationKeys.accessID: accessID.uuidString])
+    }
+
+    /// Shows a notification right away (if notifications are allowed; never asks).
+    private static func post(identifier: String, title: String, body: String, userInfo: [String: String] = [:]) {
+        Task {
+            let status = await center.notificationSettings().authorizationStatus
+            guard [.authorized, .provisional, .ephemeral].contains(status) else { return }
+            let content = UNMutableNotificationContent()
+            content.title = title
+            content.body = body
+            content.threadIdentifier = "sharing"
+            content.userInfo = userInfo
+            try? await center.add(UNNotificationRequest(identifier: identifier, content: content, trigger: nil))
+        }
+    }
+}
+
 nonisolated enum NotificationKeys {
     static let plantID = "plantID"
+    static let accessID = "accessID"
 }

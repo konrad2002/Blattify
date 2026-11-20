@@ -8,8 +8,12 @@ struct HomeDetailView: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(\.dismiss) private var dismiss
     @Environment(AppRouter.self) private var router
+    @Environment(ShareManager.self) private var shareManager
     @State private var name = ""
     @State private var isConfirmingDelete = false
+    @State private var isConfirmingStopSharing = false
+    @State private var isConfirmingLeave = false
+    @State private var isInviting = false
     @State private var errorMessage: String?
 
     var body: some View {
@@ -34,6 +38,8 @@ struct HomeDetailView: View {
                 Text("Home")
             }
 
+            MembersSection(home: home) { isInviting = true }
+
             Section {
                 Toggle("Watering reminders on this iPhone", isOn: remindersBinding)
             } footer: {
@@ -47,6 +53,26 @@ struct HomeDetailView: View {
                 }
             }
 
+            if home.isOwnedByMe && home.isShared {
+                Section {
+                    Button("Stop sharing", systemImage: "person.2.slash", role: .destructive) {
+                        isConfirmingStopSharing = true
+                    }
+                } footer: {
+                    Text("Everyone else loses access. The plants stay with you.")
+                }
+            }
+
+            if !home.isOwnedByMe {
+                Section {
+                    Button("Leave home", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) {
+                        isConfirmingLeave = true
+                    }
+                } footer: {
+                    Text("The plants of this home are removed from your iPhone. The owner can invite you again.")
+                }
+            }
+
             if home.isOwnedByMe && !home.isPersonal {
                 Section {
                     Button("Delete home", systemImage: "trash", role: .destructive) {
@@ -54,6 +80,23 @@ struct HomeDetailView: View {
                     }
                 }
             }
+        }
+        .sheet(isPresented: $isInviting) {
+            InviteSheet(home: home)
+        }
+        .confirmationDialog("Stop sharing?", isPresented: $isConfirmingStopSharing, titleVisibility: .visible) {
+            Button("Stop sharing", role: .destructive) {
+                Task {
+                    do {
+                        try await shareManager.stopSharing(home)
+                    } catch {
+                        errorMessage = error.localizedDescription
+                    }
+                }
+            }
+        }
+        .confirmationDialog(Text("Leave \(home.displayName)?"), isPresented: $isConfirmingLeave, titleVisibility: .visible) {
+            Button("Leave home", role: .destructive, action: leaveHome)
         }
         .navigationTitle(home.displayName)
         .navigationBarTitleDisplayMode(.inline)
@@ -114,6 +157,21 @@ struct HomeDetailView: View {
         }
     }
 
+    private func leaveHome() {
+        router.path.removeAll { $0 == .home(home) }
+        if router.selectedHomeID == home.id {
+            router.selectedHomeID = nil
+        }
+        Task {
+            try? await Task.sleep(for: .milliseconds(600))
+            do {
+                try await shareManager.leave(home)
+            } catch {
+                router.errorMessage = error.localizedDescription
+            }
+        }
+    }
+
     private func save() {
         do {
             try modelContext.save()
@@ -125,6 +183,7 @@ struct HomeDetailView: View {
 
 #Preview {
     let container = SampleData.makePreviewContainer()
+    let sync = SyncCoordinator(container: container)
     let homes = (try? container.mainContext.fetch(FetchDescriptor<Home>())) ?? []
     NavigationStack {
         if let home = homes.first(where: { $0.name == "Office" }) {
@@ -132,5 +191,7 @@ struct HomeDetailView: View {
         }
     }
     .environment(AppRouter(defaults: UserDefaults(suiteName: "preview") ?? .standard))
+    .environment(sync)
+    .environment(ShareManager(container: container, sync: sync))
     .modelContainer(container)
 }

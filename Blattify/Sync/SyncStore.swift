@@ -192,6 +192,11 @@ struct SyncStore {
 
         case .homeAccess:
             guard let id = parsed.id else { return }
+            // Only the owner manages access; ignore versions written by guests.
+            if zone.isOwn, let author = record.lastModifiedUserRecordID?.recordName,
+               author != CKCurrentUserDefaultName {
+                return
+            }
             let existing = homeAccess(id)
             let access = existing ?? insert(HomeAccess(id: id, participantKey: "", displayName: "", expiresAt: nil))
             if existing == nil || shouldApply(access.modifiedAt) {
@@ -290,6 +295,36 @@ struct SyncStore {
     private func insert<T: PersistentModel>(_ model: T) -> T {
         context.insert(model)
         return model
+    }
+
+    /// Applies a zone's share: sharing state for the owner, role and access end for guests.
+    /// - Parameter currentUserRecordName: The user's own record name, to find their access end date.
+    func applyShare(_ share: CKShare, currentUserRecordName: String?) {
+        let zone = ZoneRef(share.recordID.zoneID)
+        let home = home(for: zone) ?? makeHome(for: zone)
+        if zone.isOwn {
+            home.isShared = true
+        } else {
+            home.role = ShareRoles.role(isOwner: false, permission: share.currentUserParticipant?.permission)
+            updateAccessEnd(of: home, currentUserRecordName: currentUserRecordName)
+        }
+    }
+
+    /// Guest side: copies the end date the owner set for this user.
+    func updateAccessEnd(of home: Home, currentUserRecordName: String?) {
+        guard !home.isOwnedByMe, let currentUserRecordName else { return }
+        let me = ParticipantKey(keys: [currentUserRecordName])
+        home.accessUntil = (home.accesses ?? [])
+            .first { ParticipantKey(stored: $0.participantKey).matches(me) }?
+            .expiresAt
+    }
+
+    /// The share of a zone was deleted (the owner stopped sharing).
+    func removeShare(in zone: ZoneRef) {
+        guard let home = home(for: zone) else { return }
+        if zone.isOwn {
+            home.isShared = false
+        }
     }
 
     /// A placeholder for a home whose home record has not arrived yet.

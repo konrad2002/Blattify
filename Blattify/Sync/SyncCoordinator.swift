@@ -20,6 +20,10 @@ final class SyncCoordinator {
     private(set) var hasCompletedInitialUpload: Bool
     /// Increased after remote changes were applied (e.g. to reschedule reminders).
     private(set) var appliedChangesCount = 0
+    /// Names of joined homes the user lost access to; shown once, then cleared by the UI.
+    var removedHomeNames: [String] = []
+    /// The user's own CloudKit user record name (to recognize their access in shared homes).
+    @ObservationIgnored private(set) var currentUserRecordName: String?
 
     var isRunning: Bool { privateEngine != nil }
 
@@ -78,6 +82,9 @@ final class SyncCoordinator {
     /// Starts or stops the engines depending on the setting and the iCloud account.
     func refreshAccountAndEngines() async {
         accountStatus = try? await ckContainer.accountStatus()
+        if accountStatus == .available, currentUserRecordName == nil {
+            currentUserRecordName = try? await ckContainer.userRecordID().recordName
+        }
         if isEnabled && accountStatus == .available {
             startEngines()
         } else {
@@ -323,10 +330,24 @@ final class SyncCoordinator {
 
         case .fetchedRecordZoneChanges(let changes):
             let context = makeSyncContext()
-            SyncStore(context: context).apply(
-                records: changes.modifications.map(\.record),
-                deletions: changes.deletions.map(\.recordID)
+            let store = SyncStore(context: context)
+            let records = changes.modifications.map(\.record)
+            let shares = records.compactMap { $0 as? CKShare }
+            store.apply(
+                records: records.filter { !($0 is CKShare) },
+                deletions: changes.deletions.filter { $0.recordType != CKRecord.SystemType.share }.map(\.recordID)
             )
+            for share in shares {
+                store.applyShare(share, currentUserRecordName: currentUserRecordName)
+            }
+            for deletion in changes.deletions where deletion.recordType == CKRecord.SystemType.share {
+                store.removeShare(in: ZoneRef(deletion.recordID.zoneID))
+            }
+            // Access records may have changed the guest's end date.
+            let homes = (try? context.fetch(FetchDescriptor<Home>())) ?? []
+            for home in homes where !home.isOwnedByMe {
+                store.updateAccessEnd(of: home, currentUserRecordName: currentUserRecordName)
+            }
             save(context)
             appliedChangesCount += 1
 
@@ -399,6 +420,10 @@ final class SyncCoordinator {
             enqueueAllLocalData()
         default:
             // Deleted on another device, purged by the user, or (shared database) access ended.
+            if !zone.isOwn, let home = store.home(for: zone) {
+                removedHomeNames.append(home.displayName)
+                ReminderScheduler.notifyAccessEnded(homeName: home.displayName)
+            }
             store.deleteHome(in: zone)
         }
     }

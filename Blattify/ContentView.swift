@@ -6,7 +6,10 @@ struct ContentView: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(NotificationHandler.self) private var notificationHandler
     @Environment(LegacyMigrator.self) private var legacyMigrator
+    @Environment(SyncCoordinator.self) private var sync
+    @Environment(ShareManager.self) private var shareManager
     @State private var router = AppRouter()
+    @State private var invitations = ShareInvitations.shared
 
     var body: some View {
         NavigationStack(path: $router.path) {
@@ -85,18 +88,67 @@ struct ContentView: View {
                     .glassEffect(in: .rect(cornerRadius: 20))
             }
         }
+        .overlay {
+            if shareManager.isAccepting {
+                ProgressView("Loading shared plants…")
+                    .padding(24)
+                    .glassEffect(in: .rect(cornerRadius: 20))
+            }
+        }
         .overlay(alignment: .bottom) {
-            if legacyMigrator.showsMigrationNotice {
+            if let name = shareManager.joinedHomeName {
+                InfoToast(title: Text("You joined “\(name)”."), systemImage: "person.2") {
+                    shareManager.joinedHomeName = nil
+                }
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            } else if let name = sync.removedHomeNames.first {
+                InfoToast(title: Text("You no longer have access to “\(name)”."), systemImage: "person.crop.circle.badge.xmark") {
+                    sync.removedHomeNames.removeFirst()
+                }
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            } else if legacyMigrator.showsMigrationNotice {
                 InfoToast(
                     title: Text("Your plants are now organized in homes. Please update Blattify on all your iPhones."),
                     systemImage: "house"
                 ) {
-                    withAnimation { legacyMigrator.showsMigrationNotice = false }
+                    legacyMigrator.showsMigrationNotice = false
                 }
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
         .animation(.default, value: legacyMigrator.showsMigrationNotice)
+        .animation(.default, value: shareManager.joinedHomeName)
+        .animation(.default, value: sync.removedHomeNames)
+        .alert(
+            "Access ended",
+            isPresented: Binding(get: { !shareManager.lateExpirations.isEmpty }, set: { _ in }),
+            presenting: shareManager.lateExpirations.first
+        ) { late in
+            Button("Remove access", role: .destructive) {
+                Task { await shareManager.resolve(late, with: .remove) }
+            }
+            Button("Extend by 7 days") {
+                Task { await shareManager.resolve(late, with: .extendOneWeek) }
+            }
+            Button("Keep permanently") {
+                Task { await shareManager.resolve(late, with: .keepPermanently) }
+            }
+        } message: { late in
+            Text("\(late.guestName)'s access to “\(late.homeName)” ended on \(late.endedAt.formatted(date: .long, time: .omitted)). Blattify couldn't remove it on time.")
+        }
+        .alert(
+            "Something went wrong",
+            isPresented: Binding(get: { shareManager.errorMessage != nil }, set: { if !$0 { shareManager.errorMessage = nil } })
+        ) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(verbatim: shareManager.errorMessage ?? "")
+        }
+        .onChange(of: invitations.pending, initial: true) { _, metadata in
+            guard let metadata else { return }
+            invitations.pending = nil
+            Task { await shareManager.accept(metadata, router: router) }
+        }
         .onOpenURL { url in
             router.handle(url, in: modelContext)
         }
@@ -111,11 +163,13 @@ struct ContentView: View {
 
 #Preview {
     let container = SampleData.makePreviewContainer()
+    let sync = SyncCoordinator(container: container)
     ContentView()
         .modelContainer(container)
         .environment(NotificationHandler())
         .environment(ReminderCoordinator(container: container))
         .environment(LegacyMigrator(container: container))
-        .environment(SyncCoordinator(container: container))
+        .environment(sync)
+        .environment(ShareManager(container: container, sync: sync))
         .environment(NetworkMonitor())
 }
