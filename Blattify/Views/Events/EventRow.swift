@@ -30,6 +30,11 @@ struct EventRow: View {
                     Text(event.note)
                         .font(.subheadline)
                 }
+                if let name = loggedBy {
+                    Label("by \(name)", systemImage: "person")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
                 if let photos = event.photos, !photos.isEmpty {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 6) {
@@ -45,6 +50,12 @@ struct EventRow: View {
         }
         .padding(.vertical, 2)
         .accessibilityElement(children: .combine)
+    }
+
+    /// In shared homes: who logged this entry, if it was someone else.
+    private var loggedBy: String? {
+        guard let home = event.plant?.home, home.isSharedWithOthers else { return nil }
+        return home.memberName(forUserRecordName: event.createdByUserRecordName)
     }
 
     private var symbolName: String {

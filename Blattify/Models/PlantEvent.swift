@@ -24,8 +24,9 @@ final class PlantEvent {
     var note: String = ""
     /// Last-writer-wins timestamp for sync conflicts.
     var modifiedAt: Date = Date.now
-    /// Local only: name of the member who logged this event in a shared home.
-    var createdByName: String?
+    /// Local only: CloudKit user record name of the member who logged this event in a shared home
+    /// (`nil` if the user logged it themselves).
+    var createdByUserRecordName: String?
 
     @Relationship(deleteRule: .cascade, inverse: \EventPhoto.event)
     var photos: [EventPhoto]? = []

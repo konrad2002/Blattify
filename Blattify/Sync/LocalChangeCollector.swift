@@ -142,12 +142,12 @@ struct LocalChangeCollector {
         if let update = update as? DefaultHistoryUpdate<Home> {
             let ignored: Set<PartialKeyPath<Home>> = [
                 \.plants, \.retiredCodes, \.accesses, \.zoneName, \.ownerName, \.roleRaw,
-                \.accessUntil, \.remindersEnabled, \.lastFetchedAt, \.isShared,
+                \.accessUntil, \.remindersEnabled, \.lastFetchedAt, \.isShared, \.ownerDisplayName,
             ]
             return !update.updatedAttributes.isEmpty && update.updatedAttributes.allSatisfy(ignored.contains)
         }
         if let update = update as? DefaultHistoryUpdate<PlantEvent> {
-            let ignored: Set<PartialKeyPath<PlantEvent>> = [\.photos, \.createdByName]
+            let ignored: Set<PartialKeyPath<PlantEvent>> = [\.photos, \.createdByUserRecordName]
             return !update.updatedAttributes.isEmpty && update.updatedAttributes.allSatisfy(ignored.contains)
         }
         if let update = update as? DefaultHistoryUpdate<PestInfestation> {

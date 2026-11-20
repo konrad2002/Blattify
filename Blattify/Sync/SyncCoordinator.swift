@@ -330,7 +330,7 @@ final class SyncCoordinator {
 
         case .fetchedRecordZoneChanges(let changes):
             let context = makeSyncContext()
-            let store = SyncStore(context: context)
+            let store = SyncStore(context: context, currentUserRecordName: currentUserRecordName)
             let records = changes.modifications.map(\.record)
             let shares = records.compactMap { $0 as? CKShare }
             store.apply(

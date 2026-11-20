@@ -94,11 +94,13 @@ enum BackupImporter {
     /// 3. Events, infestations and photos are matched by `id`; missing ones are added, existing ones untouched.
     /// 4. Parent relations are resolved after all plants (only where the local plant has no parent).
     /// 5. A new plant whose code is already used (or retired) gets a newly generated code.
-    /// - Parameter home: Home for new plants and retired codes; defaults to the personal home.
+    /// - Parameter home: Home for new plants without a home in the backup (version 1) and for
+    ///   retired codes; defaults to the personal home.
     static func merge(_ snapshot: BackupSnapshot, into context: ModelContext, home: Home? = nil) throws -> ImportSummary {
         try validate(snapshot.backup)
         var summary = ImportSummary()
         let targetHome = try home ?? context.ensurePersonalHome()
+        let homeFor = try homeResolver(for: snapshot.backup, in: context, fallback: targetHome)
 
         let localPlants = try context.fetch(FetchDescriptor<Plant>())
         let localByID = Dictionary(localPlants.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
@@ -134,7 +136,7 @@ enum BackupImporter {
             usedCodes.insert(code)
             let plant = Plant(id: dto.id, code: code, name: dto.name, createdAt: dto.createdAt)
             context.insert(plant)
-            plant.home = targetHome
+            plant.home = homeFor(dto.homeID)
             apply(dto, to: plant, files: snapshot.files)
             resolved[dto.id] = plant
             newPlantIDs.insert(dto.id)
@@ -214,6 +216,35 @@ enum BackupImporter {
 
         try context.save()
         return summary
+    }
+
+    /// Maps a backup's home to a local one: the same home if it exists here and can be edited,
+    /// the personal home for the backup's personal home, otherwise a new home with the backup's name
+    /// (created once per import). Plants without a home go to `fallback`.
+    private static func homeResolver(for backup: BackupDTO, in context: ModelContext,
+                                     fallback: Home) throws -> (UUID?) -> Home {
+        let localHomes = try context.fetch(FetchDescriptor<Home>())
+        let backupHomes = Dictionary((backup.homes ?? []).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let personal = try context.ensurePersonalHome()
+        var created: [UUID: Home] = [:]
+
+        return { homeID in
+            guard let homeID else { return fallback }
+            if let local = localHomes.first(where: { $0.id == homeID }), local.canEdit() {
+                return local
+            }
+            if let made = created[homeID] {
+                return made
+            }
+            guard let dto = backupHomes[homeID] else { return fallback }
+            if dto.kind == HomeKind.personal.rawValue {
+                return personal
+            }
+            let home = Home(name: dto.name)
+            context.insert(home)
+            created[homeID] = home
+            return home
+        }
     }
 
     /// Copies all fields of a new plant from the DTO.

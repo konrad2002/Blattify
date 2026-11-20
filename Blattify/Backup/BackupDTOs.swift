@@ -8,7 +8,8 @@ extension UTType {
 
 /// Root of `data.json` in a backup. Separate from the `@Model` classes so the file format stays stable.
 nonisolated struct BackupDTO: Codable, Sendable {
-    static let currentFormatVersion = 1
+    /// 2: homes (`homes`, `PlantDTO.homeID`). Version 1 backups have no homes.
+    static let currentFormatVersion = 2
 
     var formatVersion: Int
     var exportedAt: Date
@@ -16,6 +17,14 @@ nonisolated struct BackupDTO: Codable, Sendable {
     var plants: [PlantDTO]
     /// Codes of permanently deleted plants, so they stay blocked after a restore.
     var retiredCodes: [String]?
+    var homes: [HomeDTO]?
+}
+
+nonisolated struct HomeDTO: Codable, Sendable {
+    var id: UUID
+    var name: String
+    /// `personal` or `custom`.
+    var kind: String
 }
 
 nonisolated struct PlantDTO: Codable, Sendable {
@@ -33,6 +42,7 @@ nonisolated struct PlantDTO: Codable, Sendable {
     var createdAt: Date
     var events: [EventDTO]
     var infestations: [InfestationDTO]
+    var homeID: UUID?
 }
 
 nonisolated struct EventDTO: Codable, Sendable {

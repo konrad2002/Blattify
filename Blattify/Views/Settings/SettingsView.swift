@@ -85,11 +85,18 @@ struct SettingsView: View {
 
     private var dataSection: some View {
         Section {
-            Button {
-                Task { await export() }
+            Menu {
+                Button("All my homes", systemImage: "house.lodge") {
+                    Task { await export(homes: nil) }
+                }
+                if let home = router.selectedHome {
+                    Button("Only “\(home.displayName)”", systemImage: "house") {
+                        Task { await export(homes: [home]) }
+                    }
+                }
             } label: {
                 HStack {
-                    Label("Export all data", systemImage: "square.and.arrow.up.on.square")
+                    Label("Export data", systemImage: "square.and.arrow.up.on.square")
                     Spacer()
                     if isExporting {
                         ProgressView()
@@ -122,7 +129,7 @@ struct SettingsView: View {
         } header: {
             Text("Backup")
         } footer: {
-            Text("A backup contains all plants, entries and photos. Importing adds what is missing and never deletes or overwrites your data.")
+            Text("A backup contains the plants, entries and photos of your homes. Importing adds what is missing and never deletes or overwrites your data.")
         }
     }
 
@@ -249,11 +256,12 @@ struct SettingsView: View {
 
     // MARK: - Actions
 
-    private func export() async {
+    /// - Parameter homes: `nil` exports all homes the user owns.
+    private func export(homes: [Home]?) async {
         isExporting = true
         defer { isExporting = false }
         do {
-            let snapshot = try BackupExporter.makeSnapshot(from: modelContext)
+            let snapshot = try BackupExporter.makeSnapshot(from: modelContext, homes: homes)
             let directory = FileManager.default.temporaryDirectory.appending(path: "Exports", directoryHint: .isDirectory)
             exportedFile = try await BackupExporter.writeArchive(snapshot, to: directory)
         } catch {

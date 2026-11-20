@@ -11,7 +11,10 @@ enum BackupExporter {
     }
 
     /// Converts all plants (including archived ones) with their entries and photos into DTOs.
-    static func makeSnapshot(from context: ModelContext, now: Date = .now) throws -> BackupSnapshot {
+    /// - Parameter homes: Homes to export; `nil` exports all homes the user owns.
+    static func makeSnapshot(from context: ModelContext, homes: [Home]? = nil, now: Date = .now) throws -> BackupSnapshot {
+        let exportedHomes = try homes ?? context.fetch(FetchDescriptor<Home>()).filter(\.isOwnedByMe)
+        let homeIDs = Set(exportedHomes.map(\.id))
         var files: [String: Data] = [:]
 
         func photoDTOs(_ photos: [EventPhoto]?) -> [PhotoDTO] {
@@ -24,6 +27,7 @@ enum BackupExporter {
         }
 
         let plants = try context.fetch(FetchDescriptor<Plant>(sortBy: [SortDescriptor(\.createdAt)]))
+            .filter { plant in plant.home.map { homeIDs.contains($0.id) } ?? true }
         let plantDTOs = plants.map { plant -> PlantDTO in
             var profilePath: String?
             if let data = plant.profilePhoto {
@@ -71,18 +75,23 @@ enum BackupExporter {
                 profilePhotoFile: profilePath,
                 createdAt: plant.createdAt,
                 events: events,
-                infestations: infestations
+                infestations: infestations,
+                homeID: plant.home?.id
             )
         }
 
-        let retiredCodes = try context.fetch(FetchDescriptor<RetiredPlantCode>()).map(\.code).sorted()
+        let retiredCodes = try context.fetch(FetchDescriptor<RetiredPlantCode>())
+            .filter { code in code.home.map { homeIDs.contains($0.id) } ?? true }
+            .map(\.code).sorted()
+        let homeDTOs = exportedHomes.map { HomeDTO(id: $0.id, name: $0.name, kind: $0.kindRaw) }
         let appVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0"
         let backup = BackupDTO(
             formatVersion: BackupDTO.currentFormatVersion,
             exportedAt: now,
             appVersion: appVersion,
             plants: plantDTOs,
-            retiredCodes: retiredCodes
+            retiredCodes: retiredCodes,
+            homes: homeDTOs
         )
         return BackupSnapshot(backup: backup, files: files)
     }

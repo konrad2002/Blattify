@@ -15,6 +15,8 @@ struct OutgoingRecord {
 /// Works on one `ModelContext`; applied changes use the `sync` author so they are not sent back.
 struct SyncStore {
     let context: ModelContext
+    /// The user's own record name, to tell their entries apart from other members' entries.
+    var currentUserRecordName: String? = nil
 
     // MARK: - Lookups
 
@@ -224,6 +226,9 @@ struct SyncStore {
             guard let id = parsed.id else { return }
             let existing = event(id)
             let event = existing ?? insert(PlantEvent(id: id, kind: .watering))
+            // Who logged it (shown in shared homes); `nil` for the user's own entries.
+            let creator = record.creatorUserRecordID?.recordName
+            event.createdByUserRecordName = creator == CKCurrentUserDefaultName || creator == currentUserRecordName ? nil : creator
             if existing == nil || shouldApply(event.modifiedAt) {
                 RecordMapper.apply(record, to: event)
                 link(record, parentKey: RecordMapper.Field.plantID, parentType: .plant) { plantID in
@@ -306,6 +311,7 @@ struct SyncStore {
             home.isShared = true
         } else {
             home.role = ShareRoles.role(isOwner: false, permission: share.currentUserParticipant?.permission)
+            home.ownerDisplayName = ShareManager.displayName(of: share.owner)
             updateAccessEnd(of: home, currentUserRecordName: currentUserRecordName)
         }
     }

@@ -134,8 +134,9 @@ struct ImportMergeTests {
     }
 
     @Test func newerFormatIsRejected() throws {
-        #expect(throws: BackupImporter.ImportError.newerFormat(2)) {
-            try BackupImporter.merge(snapshot([plantDTO(code: "AB-23", name: "Monty")], version: 2), into: context)
+        let newer = BackupDTO.currentFormatVersion + 1
+        #expect(throws: BackupImporter.ImportError.newerFormat(newer)) {
+            try BackupImporter.merge(snapshot([plantDTO(code: "AB-23", name: "Monty")], version: newer), into: context)
         }
         #expect(try context.fetch(FetchDescriptor<Plant>()).isEmpty)
     }

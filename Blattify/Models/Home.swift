@@ -28,6 +28,8 @@ final class Home {
     var lastFetchedAt: Date?
     /// Owner side: the zone has a share.
     var isShared: Bool = false
+    /// Guest side: the owner's name, from the share.
+    var ownerDisplayName: String?
 
     @Relationship(deleteRule: .cascade, inverse: \Plant.home)
     var plants: [Plant]? = []
@@ -80,6 +82,20 @@ extension Home {
             return isPersonal ? String(localized: "My Plants") : String(localized: "Unnamed home")
         }
         return trimmed
+    }
+
+    /// Other people can see or change this home.
+    var isSharedWithOthers: Bool { isShared || !isOwnedByMe }
+
+    /// Name of the member with this user record name, `nil` for the current user or unknown people.
+    func memberName(forUserRecordName recordName: String?) -> String? {
+        guard let recordName, recordName != Home.currentUserOwnerName else { return nil }
+        if recordName == ownerName {
+            return ownerDisplayName
+        }
+        return (accesses ?? []).first { access in
+            access.participantKey.split(separator: "\n").contains { $0 == recordName }
+        }?.displayName
     }
 
     var activePlants: [Plant] {
