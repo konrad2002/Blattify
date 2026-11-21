@@ -108,7 +108,13 @@ final class ShareManager {
     /// The home's zone and records are uploaded first, because a share needs an existing zone.
     func prepareShare(homeID: UUID) async throws -> CKShare {
         guard let home = home(homeID), home.isOwnedByMe else { throw CKError(.permissionFailure) }
-        try await sync.sendNow()
+        // A zone-wide share needs the zone on the server; create it right away instead of waiting
+        // for the sync engine (saving an existing zone again does nothing). The records follow
+        // through normal sync and become visible to participants as they arrive.
+        _ = try await ckContainer.privateCloudDatabase.modifyRecordZones(
+            saving: [CKRecordZone(zoneID: home.zoneRef.zoneID)], deleting: []
+        )
+        try? await sync.sendNow()
         if let existing = try await existingShare(for: home) {
             return existing
         }
@@ -127,6 +133,33 @@ final class ShareManager {
     /// Remembers the invite settings until the system UI reports the new participants.
     func beginInvite(for home: Home, options: InviteOptions) {
         pendingInvites[home.zoneName] = options
+    }
+
+    /// Creates the share if needed and opens the system sharing screen to invite people.
+    /// Throws if the share can't be created (no iCloud, offline, …); the caller shows the error.
+    func showInviteUI(for home: Home, options: InviteOptions) async throws {
+        guard sync.isEnabled, sync.accountStatus == .available else {
+            throw ShareError.iCloudUnavailable
+        }
+        beginInvite(for: home, options: options)
+        let share = try await prepareShare(homeID: home.id)
+        CloudSharingPresenter.present(
+            share: share,
+            container: ckContainer,
+            title: home.displayName,
+            permission: options.permission,
+            onSave: { [weak self] share in self?.didSaveShare(share) },
+            onStop: { [weak self] in self?.didStopSharing(in: home.zoneRef) },
+            onError: { [weak self] error in self?.errorMessage = error.localizedDescription }
+        )
+    }
+
+    enum ShareError: LocalizedError {
+        case iCloudUnavailable
+
+        var errorDescription: String? {
+            String(localized: "Sharing needs iCloud. Sign in to iCloud and turn on iCloud Sync in Settings.")
+        }
     }
 
     /// New participants get the chosen end date; known ones get their user record name added.
@@ -351,21 +384,3 @@ final class ShareManager {
     }
 }
 
-/// The item handed to `ShareLink`: creates the home's share on demand or opens the existing one.
-struct HomeShareItem: Transferable {
-    let homeID: UUID
-    let manager: ShareManager
-    let existingShare: CKShare?
-    let options: CKAllowedSharingOptions
-
-    static var transferRepresentation: some TransferRepresentation {
-        CKShareTransferRepresentation { item in
-            if let share = item.existingShare {
-                return .existing(share, container: item.manager.ckContainer, allowedSharingOptions: item.options)
-            }
-            return .prepareShare(container: item.manager.ckContainer, allowedSharingOptions: item.options) {
-                try await item.manager.prepareShare(homeID: item.homeID)
-            }
-        }
-    }
-}

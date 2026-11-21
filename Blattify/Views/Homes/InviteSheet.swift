@@ -12,24 +12,21 @@ struct InviteSheet: View {
     @State private var canEdit = true
     @State private var isTemporary = false
     @State private var endDate = Calendar.current.date(byAdding: .day, value: 14, to: .now) ?? .now
-    @State private var existingShare: CKShare?
-    @State private var isLoading = true
+    @State private var isPreparing = false
+    @State private var errorMessage: String?
 
     private var tomorrow: Date {
         Calendar.current.date(byAdding: .day, value: 1, to: Calendar.current.startOfDay(for: .now)) ?? .now
     }
 
-    private var options: CKAllowedSharingOptions {
-        CKAllowedSharingOptions(
-            allowedParticipantPermissionOptions: canEdit ? .readWrite : .readOnly,
-            allowedParticipantAccessOptions: .specifiedRecipientsOnly
-        )
+    private var iCloudAvailable: Bool {
+        sync.accountStatus == .available && sync.isEnabled
     }
 
     var body: some View {
         NavigationStack {
             Form {
-                if sync.accountStatus != .available || !sync.isEnabled {
+                if !iCloudAvailable {
                     Section {
                         Label("Sharing needs iCloud. Sign in to iCloud and turn on iCloud Sync in Settings.",
                               systemImage: "exclamationmark.icloud")
@@ -63,14 +60,16 @@ struct InviteSheet: View {
                 }
 
                 Section {
-                    ShareLink(
-                        item: HomeShareItem(homeID: home.id, manager: shareManager, existingShare: existingShare, options: options),
-                        preview: SharePreview(home.displayName, image: Image(systemName: "leaf"))
-                    ) {
-                        Label("Choose people…", systemImage: "person.crop.circle.badge.plus")
+                    Button(action: invite) {
+                        HStack {
+                            Label("Choose people…", systemImage: "person.crop.circle.badge.plus")
+                            Spacer()
+                            if isPreparing {
+                                ProgressView()
+                            }
+                        }
                     }
-                    .disabled(isLoading || sync.accountStatus != .available || !sync.isEnabled)
-                    .simultaneousGesture(TapGesture().onEnded(registerInvite))
+                    .disabled(isPreparing || !iCloudAvailable)
                 } footer: {
                     Text("Everyone needs an iPhone and an Apple Account. Shared plants use your iCloud storage.")
                 }
@@ -82,16 +81,30 @@ struct InviteSheet: View {
                     Button("Done") { dismiss() }
                 }
             }
-            .task {
-                existingShare = try? await shareManager.existingShare(for: home)
-                isLoading = false
+            .alert(
+                "Something went wrong",
+                isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })
+            ) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(verbatim: errorMessage ?? "")
             }
         }
     }
 
-    /// The share sheet reports new participants later; remember what was chosen for them.
-    private func registerInvite() {
+    /// Creates the share (first time) and opens the system screen to pick people. The chosen
+    /// permission and end date are applied to the people added there.
+    private func invite() {
         let expiry = isTemporary ? Calendar.current.date(bySettingHour: 23, minute: 59, second: 0, of: endDate) : nil
-        shareManager.beginInvite(for: home, options: .init(permission: canEdit ? .readWrite : .readOnly, expiresAt: expiry))
+        let options = ShareManager.InviteOptions(permission: canEdit ? .readWrite : .readOnly, expiresAt: expiry)
+        isPreparing = true
+        Task {
+            defer { isPreparing = false }
+            do {
+                try await shareManager.showInviteUI(for: home, options: options)
+            } catch {
+                errorMessage = error.localizedDescription
+            }
+        }
     }
 }
