@@ -96,7 +96,13 @@ struct ContentView: View {
             }
         }
         .overlay(alignment: .bottom) {
-            if let name = shareManager.joinedHomeName {
+            if let name = router.homeSwitchNotice {
+                InfoToast(title: Text("Switched to “\(name)”"), systemImage: "house", duration: .seconds(3)) {
+                    router.homeSwitchNotice = nil
+                }
+                .id(name)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            } else if let name = shareManager.joinedHomeName {
                 InfoToast(title: Text("You joined “\(name)”."), systemImage: "person.2") {
                     shareManager.joinedHomeName = nil
                 }
@@ -118,6 +124,7 @@ struct ContentView: View {
         }
         .animation(.default, value: legacyMigrator.showsMigrationNotice)
         .animation(.default, value: shareManager.joinedHomeName)
+        .animation(.default, value: router.homeSwitchNotice)
         .animation(.default, value: sync.removedHomeNames)
         .alert(
             "Access ended",

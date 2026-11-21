@@ -136,6 +136,7 @@ struct PlantDetailView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { toolbarContent }
         .environment(\.canEditPlants, plant.canEdit)
+        .onAppear { router.followHome(of: plant) }
     }
 
     @ToolbarContentBuilder

@@ -48,9 +48,25 @@ struct StatusBadge: View {
     }
 }
 
+/// The home a plant belongs to.
+struct HomeChip: View {
+    let home: Home
+
+    var body: some View {
+        Label(home.displayName, systemImage: home.isOwnedByMe ? (home.isShared ? "house.and.flag" : "house") : "person.2")
+            .font(.subheadline.weight(.semibold))
+            .padding(.horizontal, 10)
+            .padding(.vertical, 4)
+            .background(.secondary.opacity(0.12), in: .capsule)
+            .foregroundStyle(.secondary)
+            .accessibilityLabel(Text("Home: \(home.displayName)"))
+    }
+}
+
 #Preview {
     VStack(spacing: 12) {
         CodeChip(code: "AB-23")
+        HomeChip(home: Home(name: "Office"))
         WateringDueBadge()
         PestBadge()
         StatusBadge(status: .givenAway)

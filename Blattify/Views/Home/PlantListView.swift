@@ -54,6 +54,24 @@ struct PlantListView: View {
         }
     }
 
+    /// Up to three homes for the quick switcher: the most recently used ones first, filled up
+    /// with the remaining homes, always including the current one.
+    private var quickSwitchHomes: [Home] {
+        let byID = Dictionary(homes.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var result = router.recentHomeIDs.compactMap { byID[$0] }
+        if let selectedHome, !result.contains(selectedHome) {
+            result.insert(selectedHome, at: 0)
+        }
+        for home in sortedHomes where !result.contains(home) {
+            result.append(home)
+        }
+        return Array(result.prefix(AppRouter.recentHomesLimit))
+    }
+
+    private func homeSymbol(_ home: Home) -> String {
+        home.isOwnedByMe ? (home.isShared ? "house.and.flag" : "house") : "person.2"
+    }
+
     private var selectedHome: Home? {
         HomeRules.resolveSelection(router.selectedHomeID, in: sortedHomes)
     }
@@ -188,6 +206,20 @@ struct PlantListView: View {
     private var toolbarContent: some ToolbarContent {
         ToolbarItem(placement: .topBarLeading) {
             Menu {
+                if homes.count > 1 {
+                    Section("Switch home") {
+                        ForEach(quickSwitchHomes) { home in
+                            Button {
+                                router.selectHome(home)
+                            } label: {
+                                Label(home.displayName, systemImage: home == selectedHome ? "checkmark" : homeSymbol(home))
+                            }
+                        }
+                        Button("All homes…", systemImage: "house.lodge") {
+                            router.path.append(.homes)
+                        }
+                    }
+                }
                 Picker("Layout", selection: $layout) {
                     Label("List", systemImage: "list.bullet").tag(HomeLayout.list)
                     Label("Grid", systemImage: "square.grid.2x2").tag(HomeLayout.grid)
@@ -206,14 +238,21 @@ struct PlantListView: View {
                 Button("Archive", systemImage: "archivebox") {
                     router.path.append(.archive)
                 }
-                Button("Homes", systemImage: "house") {
-                    router.path.append(.homes)
+                if homes.count <= 1 {
+                    Button("Homes", systemImage: "house") {
+                        router.path.append(.homes)
+                    }
                 }
                 Button("Settings", systemImage: "gearshape") {
                     router.path.append(.settings)
                 }
             } label: {
-                Label("View options", systemImage: "line.3.horizontal.decrease")
+                // With several homes the menu is mainly the home switcher, so it shows a house.
+                if homes.count > 1 {
+                    Label("Switch home and view options", systemImage: "house")
+                } else {
+                    Label("View options", systemImage: "line.3.horizontal.decrease")
+                }
             }
         }
         ToolbarItemGroup(placement: .topBarTrailing) {

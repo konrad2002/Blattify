@@ -120,22 +120,27 @@ struct PlantFormView: View {
                             ProgressView()
                         }
                     }
+                // Several buttons share one form row: without `.borderless`, a tap anywhere in the
+                // row triggers all of them (photo library and camera would open together).
                 VStack(alignment: .leading, spacing: 8) {
                     PhotosPicker(selection: $photoItem, matching: .images) {
                         Label(hasPhoto ? "Change photo" : "Choose photo", systemImage: "photo")
                     }
+                    .buttonStyle(.borderless)
                     if CameraPicker.isAvailable {
                         Button {
                             isTakingPhoto = true
                         } label: {
                             Label("Take photo", systemImage: "camera")
                         }
+                        .buttonStyle(.borderless)
                     }
                     if photoData != nil {
                         Button("Remove photo", role: .destructive) {
                             photoData = nil
                             photoItem = nil
                         }
+                        .buttonStyle(.borderless)
                     }
                 }
             }

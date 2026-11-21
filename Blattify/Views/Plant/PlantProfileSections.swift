@@ -1,10 +1,13 @@
 import SwiftUI
+import SwiftData
 
-/// Photo, name, species, code and state badges.
+/// Photo, name, species, home, code and state badges.
 struct PlantHeader: View {
     let plant: Plant
     let showLabel: () -> Void
     @Environment(\.canEditPlants) private var canEdit
+    @Environment(AppRouter.self) private var router
+    @Query private var homes: [Home]
 
     var body: some View {
         VStack(spacing: 12) {
@@ -22,6 +25,17 @@ struct PlantHeader: View {
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
                 }
+            }
+
+            // Which home the plant belongs to, once there is more than one.
+            if homes.count > 1, let home = plant.home {
+                Button {
+                    router.path.append(.home(home))
+                } label: {
+                    HomeChip(home: home)
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint(Text("Shows the home"))
             }
 
             HStack(spacing: 8) {
@@ -227,17 +241,23 @@ struct FamilySection: View {
             Section("Family") {
                 if let parent = plant.parent {
                     NavigationLink(value: Route.plant(parent)) {
-                        FamilyRow(plant: parent, role: "Parent plant", level: 0)
+                        FamilyRow(plant: parent, role: "Parent plant", level: 0, otherHome: otherHome(of: parent))
                     }
                 }
                 FamilyRow(plant: plant, role: "This plant", level: plant.parent == nil ? 0 : 1)
                 ForEach(children) { child in
                     NavigationLink(value: Route.plant(child)) {
-                        FamilyRow(plant: child, role: "Cutting", level: plant.parent == nil ? 1 : 2)
+                        FamilyRow(plant: child, role: "Cutting", level: plant.parent == nil ? 1 : 2, otherHome: otherHome(of: child))
                     }
                 }
             }
         }
+    }
+
+    /// The relative's home if it differs from this plant's home (opening it switches homes).
+    private func otherHome(of relative: Plant) -> Home? {
+        guard let home = relative.home, home != plant.home else { return nil }
+        return home
     }
 }
 
@@ -246,6 +266,8 @@ private struct FamilyRow: View {
     let role: LocalizedStringKey
     /// Indentation level in the tree (0 = top).
     let level: Int
+    /// Set when the relative lives in another home.
+    var otherHome: Home? = nil
 
     var body: some View {
         HStack(spacing: 10) {
@@ -263,6 +285,11 @@ private struct FamilyRow: View {
                 Text(role)
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                if let otherHome {
+                    Label("In \(otherHome.displayName)", systemImage: "house")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                }
             }
             Spacer(minLength: 0)
             if plant.isArchived {

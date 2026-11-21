@@ -60,6 +60,14 @@ final class AppRouter {
     }
     /// The currently shown home, kept up to date by the plant list.
     var selectedHome: Home?
+    /// Most recently selected homes, newest first (persisted), for quick switching.
+    private(set) var recentHomeIDs: [UUID] {
+        didSet {
+            defaults.set(recentHomeIDs.map(\.uuidString), forKey: Self.recentHomesKey)
+        }
+    }
+    /// Set when opening a plant switched to another home; shown as a short notice.
+    var homeSwitchNotice: String?
 
     /// Plant created in the form; its QR label opens once the form sheet is dismissed.
     private var createdPlant: Plant?
@@ -67,24 +75,42 @@ final class AppRouter {
     private var scannedCode: PlantCode?
     @ObservationIgnored private let defaults: UserDefaults
     private static let selectedHomeKey = "selectedHomeID"
+    private static let recentHomesKey = "recentHomeIDs"
+    static let recentHomesLimit = 3
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         selectedHomeID = defaults.string(forKey: Self.selectedHomeKey).flatMap(UUID.init(uuidString:))
+        recentHomeIDs = (defaults.stringArray(forKey: Self.recentHomesKey) ?? []).compactMap(UUID.init(uuidString:))
     }
 
     func selectHome(_ home: Home) {
         selectedHomeID = home.id
         selectedHome = home
+        recentHomeIDs = Self.updatedRecents(recentHomeIDs, selecting: home.id)
+    }
+
+    /// Moves `id` to the front and keeps the list short.
+    static func updatedRecents(_ recents: [UUID], selecting id: UUID) -> [UUID] {
+        Array(([id] + recents.filter { $0 != id }).prefix(recentHomesLimit))
     }
 
     /// Shows the plant's profile as the only screen above the home list,
-    /// switching to the plant's home so going back shows its list.
+    /// switching to the plant's home so going back shows its list. A switch is announced.
     func showPlant(_ plant: Plant) {
-        if let home = plant.home, home.id != selectedHomeID {
-            selectHome(home)
-        }
+        followHome(of: plant)
         path = [.plant(plant)]
+    }
+
+    /// Called when a plant's profile appears (also for parent/cutting links and going back):
+    /// if the plant lives in another home, that home becomes the selected one and the switch is announced.
+    func followHome(of plant: Plant) {
+        guard let home = plant.home, home.id != selectedHomeID else { return }
+        let isFirstSelection = selectedHome == nil
+        selectHome(home)
+        if !isFirstSelection {
+            homeSwitchNotice = home.displayName
+        }
     }
 
     /// New plants go into the selected home (if editable).
