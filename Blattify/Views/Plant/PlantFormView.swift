@@ -31,7 +31,6 @@ struct PlantFormView: View {
     @State private var photoData: Data?
     @State private var photoItem: PhotosPickerItem?
     @State private var isProcessingPhoto = false
-    @State private var isTakingPhoto = false
     @State private var errorMessage: String?
     @State private var didLoad = false
     @State private var notificationsDenied = false
@@ -90,12 +89,6 @@ struct PlantFormView: View {
             .onChange(of: photoItem) { _, item in
                 Task { await loadPhoto(from: item) }
             }
-            .fullScreenCover(isPresented: $isTakingPhoto) {
-                CameraPicker { image in
-                    Task { await loadPhoto(from: image) }
-                }
-                .ignoresSafeArea()
-            }
             .alert(
                 "Something went wrong",
                 isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })
@@ -129,7 +122,9 @@ struct PlantFormView: View {
                     .buttonStyle(.borderless)
                     if CameraPicker.isAvailable {
                         Button {
-                            isTakingPhoto = true
+                            CameraPicker.present { image in
+                                Task { await loadPhoto(from: image) }
+                            }
                         } label: {
                             Label("Take photo", systemImage: "camera")
                         }

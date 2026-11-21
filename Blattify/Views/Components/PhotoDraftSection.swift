@@ -22,7 +22,6 @@ struct PhotoDraftSection: View {
     @Binding var errorMessage: String?
 
     @State private var pickerItems: [PhotosPickerItem] = []
-    @State private var isTakingPhoto = false
 
     var body: some View {
         Section("Photos") {
@@ -55,7 +54,9 @@ struct PhotoDraftSection: View {
             }
             if CameraPicker.isAvailable {
                 Button {
-                    isTakingPhoto = true
+                    CameraPicker.present { image in
+                        Task { await addPhoto(from: image) }
+                    }
                 } label: {
                     Label("Take photo", systemImage: "camera")
                 }
@@ -67,12 +68,6 @@ struct PhotoDraftSection: View {
         .onChange(of: pickerItems) { _, items in
             guard !items.isEmpty else { return }
             Task { await addPhotos(from: items) }
-        }
-        .fullScreenCover(isPresented: $isTakingPhoto) {
-            CameraPicker { image in
-                Task { await addPhoto(from: image) }
-            }
-            .ignoresSafeArea()
         }
     }
 
