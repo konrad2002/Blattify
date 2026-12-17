@@ -33,6 +33,8 @@ struct InviteSheet: View {
                     }
                 }
 
+                YourNameSection()
+
                 Section {
                     Picker("Permission", selection: $canEdit) {
                         Text("Can edit").tag(true)

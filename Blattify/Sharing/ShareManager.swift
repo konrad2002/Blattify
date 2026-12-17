@@ -4,6 +4,15 @@ import SwiftData
 import SwiftUI
 import os
 
+extension CKShare {
+    /// Everyone except the owner, with what CloudKit knows about them.
+    var guests: [SyncStore.Guest] {
+        participants.filter { $0.role != .owner && $0.acceptanceStatus != .removed }.map {
+            SyncStore.Guest(key: ParticipantKey(participant: $0), name: ShareManager.knownName(of: $0))
+        }
+    }
+}
+
 /// Sharing a home with other iCloud users through a zone-wide `CKShare`: inviting, managing
 /// members, ending time-limited access, leaving and accepting invitations.
 @Observable
@@ -44,6 +53,8 @@ final class ShareManager {
     /// Name of a home that was just joined (shown as a toast).
     var joinedHomeName: String?
     var isAccepting = false
+    /// After joining: ask for a name, so the other members know who logged an entry.
+    var asksForName = false
     var errorMessage: String?
 
     let ckContainer: CKContainer
@@ -168,32 +179,9 @@ final class ShareManager {
         guard zone.isOwn, let home = SyncStore(context: context).home(for: zone) else { return }
         home.isShared = true
         let options = pendingInvites.removeValue(forKey: zone.zoneName)
-        updateAccesses(of: home, from: share, newAccessEnd: options?.expiresAt)
+        SyncStore(context: context).updateAccesses(of: home, from: share.guests, addNew: .init(accessEnd: options?.expiresAt))
         save()
-    }
-
-    /// Creates `HomeAccess` entries for new participants and completes the keys of existing ones.
-    private func updateAccesses(of home: Home, from share: CKShare, newAccessEnd: Date?) {
-        let accesses = home.accesses ?? []
-        let participants = share.participants.filter { $0.role != .owner && $0.acceptanceStatus != .removed }
-        for participant in participants {
-            let key = ParticipantKey(participant: participant)
-            if let access = accesses.first(where: { ParticipantKey(stored: $0.participantKey).matches(key) }) {
-                let merged = ParticipantKey(stored: access.participantKey).merged(with: key)
-                if merged.stored != access.participantKey {
-                    access.participantKey = merged.stored
-                }
-                let name = Self.displayName(of: participant)
-                if access.displayName != name, !name.isEmpty {
-                    access.displayName = name
-                }
-            } else {
-                let access = HomeAccess(participantKey: key.stored, displayName: Self.displayName(of: participant),
-                                        expiresAt: newAccessEnd)
-                context.insert(access)
-                access.home = home
-            }
-        }
+        sync.publishMyName()
     }
 
     private func didStopSharing(in zone: ZoneRef) {
@@ -203,13 +191,26 @@ final class ShareManager {
         save()
     }
 
-    static func displayName(of participant: CKShare.Participant) -> String {
+    /// Name or address CloudKit knows, `nil` if it reveals nothing about the person.
+    static func knownName(of participant: CKShare.Participant) -> String? {
         let identity = participant.userIdentity
         if let components = identity.nameComponents {
             let name = components.formatted(.name(style: .medium))
             if !name.isEmpty { return name }
         }
-        return identity.lookupInfo?.emailAddress ?? identity.lookupInfo?.phoneNumber ?? String(localized: "Unknown person")
+        return identity.lookupInfo?.emailAddress ?? identity.lookupInfo?.phoneNumber
+    }
+
+    static var unknownName: String { String(localized: "Unknown person") }
+
+    /// Best name for a person: chosen by themselves, known to CloudKit now, or known earlier.
+    private func name(for key: ParticipantKey, known: String?, stored: String?) -> String {
+        let stored = stored.flatMap { $0.isEmpty ? nil : $0 }
+        return sync.memberNames.name(for: key) ?? known ?? stored ?? Self.unknownName
+    }
+
+    private func name(of access: HomeAccess) -> String {
+        name(for: ParticipantKey(stored: access.participantKey), known: nil, stored: access.displayName)
     }
 
     // MARK: - Members
@@ -217,7 +218,7 @@ final class ShareManager {
     func members(of home: Home) async throws -> [Member] {
         guard let share = try await existingShare(for: home) else { return [] }
         if home.isOwnedByMe {
-            updateAccesses(of: home, from: share, newAccessEnd: nil)
+            SyncStore(context: context).updateAccesses(of: home, from: share.guests, addNew: .init(accessEnd: nil))
             save()
         }
         let accesses = home.accesses ?? []
@@ -225,14 +226,20 @@ final class ShareManager {
             .filter { $0.acceptanceStatus != .removed }
             .map { participant in
                 let key = ParticipantKey(participant: participant)
+                let access = accesses.first { ParticipantKey(stored: $0.participantKey).matches(key) }
+                let isOwner = participant.role == .owner
+                let isMe = participant == share.currentUserParticipant
+                let myName = sync.memberNames.myName
                 return Member(
                     id: key.stored.isEmpty ? UUID().uuidString : key.stored,
-                    name: Self.displayName(of: participant),
-                    isOwner: participant.role == .owner,
+                    name: isMe && !myName.isEmpty ? myName
+                        : name(for: key, known: Self.knownName(of: participant),
+                               stored: isOwner ? home.ownerDisplayName : access?.displayName),
+                    isOwner: isOwner,
                     isPending: participant.acceptanceStatus == .pending,
                     permission: participant.permission,
                     key: key,
-                    access: accesses.first { ParticipantKey(stored: $0.participantKey).matches(key) }
+                    access: access
                 )
             }
             .sorted { lhs, rhs in
@@ -301,7 +308,10 @@ final class ShareManager {
             _ = try await ckContainer.accept(metadata)
             await sync.refreshAccountAndEngines()
             await sync.syncNow()
+            sync.publishMyName()
             let zone = ZoneRef(metadata.share.recordID.zoneID)
+            let canEdit = SyncStore(context: context).home(for: zone)?.canEdit() ?? false
+            asksForName = canEdit && sync.memberNames.myName.isEmpty
             if let home = SyncStore(context: context).home(for: zone) {
                 router.selectHome(home)
                 router.path = []
@@ -329,7 +339,7 @@ final class ShareManager {
                 switch action {
                 case .remove(let id):
                     guard let access = accesses.first(where: { $0.id == id }) else { continue }
-                    let name = access.displayName
+                    let name = name(of: access)
                     do {
                         try await remove(ParticipantKey(stored: access.participantKey), from: home)
                         ReminderScheduler.notifyGuestRemoved(guestName: name, homeName: home.displayName)
@@ -340,11 +350,11 @@ final class ShareManager {
                     guard let access = accesses.first(where: { $0.id == id }), let end = access.expiresAt else { continue }
                     if interactive {
                         if !lateExpirations.contains(where: { $0.id == id }) {
-                            lateExpirations.append(LateExpiry(id: id, guestName: access.displayName,
+                            lateExpirations.append(LateExpiry(id: id, guestName: name(of: access),
                                                               homeName: home.displayName, endedAt: end))
                         }
                     } else if notified.insert(id.uuidString).inserted {
-                        ReminderScheduler.notifyLateExpiry(guestName: access.displayName, homeName: home.displayName,
+                        ReminderScheduler.notifyLateExpiry(guestName: name(of: access), homeName: home.displayName,
                                                            accessID: id)
                     }
                 }

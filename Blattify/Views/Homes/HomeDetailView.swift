@@ -40,6 +40,10 @@ struct HomeDetailView: View {
 
             MembersSection(home: home) { isInviting = true }
 
+            if home.isSharedWithOthers && home.canEdit() {
+                YourNameSection()
+            }
+
             Section {
                 Toggle("Watering reminders on this iPhone", isOn: remindersBinding)
             } footer: {

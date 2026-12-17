@@ -10,6 +10,7 @@ struct ContentView: View {
     @Environment(ShareManager.self) private var shareManager
     @State private var router = AppRouter()
     @State private var invitations = ShareInvitations.shared
+    @State private var myName = ""
 
     var body: some View {
         NavigationStack(path: $router.path) {
@@ -150,6 +151,14 @@ struct ContentView: View {
             Button("OK", role: .cancel) {}
         } message: {
             Text(verbatim: shareManager.errorMessage ?? "")
+        }
+        .alert("What should others call you?", isPresented: Bindable(shareManager).asksForName) {
+            TextField("Your name", text: $myName)
+                .textContentType(.name)
+            Button("Save") { sync.setMyName(myName) }
+            Button("Not now", role: .cancel) {}
+        } message: {
+            Text("Members of shared homes see this name next to your entries.")
         }
         .onChange(of: invitations.pending, initial: true) { _, metadata in
             guard let metadata else { return }

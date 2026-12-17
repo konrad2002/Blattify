@@ -4,6 +4,9 @@ import SwiftUI
 struct EventRow: View {
     let event: PlantEvent
 
+    /// Optional, so previews work without sync.
+    @Environment(SyncCoordinator.self) private var sync: SyncCoordinator?
+
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
             Image(systemName: symbolName)
@@ -55,7 +58,8 @@ struct EventRow: View {
     /// In shared homes: who logged this entry, if it was someone else.
     private var loggedBy: String? {
         guard let home = event.plant?.home, home.isSharedWithOthers else { return nil }
-        return home.memberName(forUserRecordName: event.createdByUserRecordName)
+        guard let author = event.createdByUserRecordName, author != sync?.currentUserRecordName else { return nil }
+        return sync?.memberNames.name(for: author) ?? home.memberName(forUserRecordName: author)
     }
 
     private var symbolName: String {

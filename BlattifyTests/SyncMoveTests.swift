@@ -207,7 +207,7 @@ struct SyncMoveTests {
         #expect(filtered.backup.plants.map(\.code) == ["AB-23"])
     }
 
-    // MARK: - Known issues (not fixed yet; each test reports when its problem is gone)
+    // MARK: - Parents in other homes, home name
 
     @Test func guestEditKeepsAParentTheyCannotSee() throws {
         let (parent, _, _, office) = try makeSyncedPlant()
@@ -221,9 +221,58 @@ struct SyncMoveTests {
         guest.apply(records: [record], deletions: [])
         try #require(guest.plant(cutting.id)).notes = "Edited"
         let outgoing = try #require(guest.makeRecord(for: record.recordID))
-        withKnownIssue("Editing a cutting whose parent is not visible erases the parent link") {
-            #expect(RecordMapper.uuid(outgoing.record, RecordMapper.Field.parentID) == parent.id)
-        }
+        #expect(RecordMapper.uuid(outgoing.record, RecordMapper.Field.parentID) == parent.id)
+
+        // Still known after the upload, also when the guest edits again.
+        guest.didSave(outgoing.record, fingerprint: outgoing.fingerprint)
+        #expect(guest.makeRecord(for: record.recordID)?.isUnchanged == true)
+
+        // The parent becomes visible later.
+        guest.apply(records: [try upload(plantID(parent, in: try deviceA.mainContext.ensurePersonalHome()), from: a)], deletions: [])
+        #expect(guest.plant(cutting.id)?.parent?.id == parent.id)
+    }
+
+    @Test func parentChosenByTheGuestWins() throws {
+        let (parent, _, _, office) = try makeSyncedPlant()
+        let cutting = Plant(code: "CD-45", name: "Jr.", parent: parent, home: office)
+        deviceA.mainContext.insert(cutting)
+        try deviceA.mainContext.save()
+        let record = try upload(plantID(cutting, in: office), from: a)
+        let parentRecord = try upload(plantID(parent, in: try deviceA.mainContext.ensurePersonalHome()), from: a)
+
+        let guestContainer = try Persistence.makeContainer(inMemory: true)
+        let guest = SyncStore(context: guestContainer.mainContext)
+        guest.apply(records: [record], deletions: [])
+        let local = try #require(guest.plant(cutting.id))
+        let other = Plant(code: "EF-67", name: "Other", home: local.home)
+        guestContainer.mainContext.insert(other)
+        local.parent = other
+        local.modifiedAt = .now.addingTimeInterval(60)
+        let outgoing = try #require(guest.makeRecord(for: record.recordID))
+        #expect(RecordMapper.uuid(outgoing.record, RecordMapper.Field.parentID) == other.id)
+
+        guest.apply(records: [parentRecord], deletions: [])
+        #expect(local.parent == other)
+
+        // Removing the own choice later doesn't bring the old parent back.
+        guest.didSave(outgoing.record, fingerprint: outgoing.fingerprint)
+        local.parent = nil
+        let removed = try #require(guest.makeRecord(for: record.recordID))
+        #expect(RecordMapper.uuid(removed.record, RecordMapper.Field.parentID) == nil)
+    }
+
+    @Test func unseenParentSurvivesAMove() throws {
+        let (plant, _, _, office) = try makeSyncedPlant()
+        let unseen = UUID()
+        a.meta(plantID(plant, in: try deviceA.mainContext.ensurePersonalHome()))?.pendingParentID =
+            SyncRecordType.plant.recordName(for: unseen)
+        try move(plant, to: office)
+        let outgoing = try #require(a.makeRecord(for: plantID(plant, in: office)))
+        #expect(RecordMapper.uuid(outgoing.record, RecordMapper.Field.parentID) == unseen)
+        a.didSave(outgoing.record, fingerprint: outgoing.fingerprint)
+        a.deleteMeta(plantID(plant, in: try deviceA.mainContext.ensurePersonalHome()))
+        let next = try #require(a.makeRecord(for: plantID(plant, in: office)))
+        #expect(RecordMapper.uuid(next.record, RecordMapper.Field.parentID) == unseen)
     }
 
     @Test func newDeviceTakesOverTheNameOfThePersonalHome() throws {
@@ -232,9 +281,13 @@ struct SyncMoveTests {
         home.modifiedAt = Date(timeIntervalSince1970: 1_000)
         let record = try upload(home.zoneRef.recordID(SyncRecordType.homeRecordName), from: a)
         b.apply(records: [record], deletions: [])
-        let name = try deviceB.mainContext.ensurePersonalHome().name
-        withKnownIssue("The empty personal home of a new device counts as newer") {
-            #expect(name == "Flat")
-        }
+        let local = try deviceB.mainContext.ensurePersonalHome()
+        #expect(local.name == "Flat")
+
+        // Once synced, removing the name on purpose is a normal change and stays.
+        local.name = ""
+        local.modifiedAt = .now
+        b.apply(records: [record], deletions: [])
+        #expect(local.name.isEmpty)
     }
 }

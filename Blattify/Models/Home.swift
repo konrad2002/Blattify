@@ -91,11 +91,12 @@ extension Home {
     func memberName(forUserRecordName recordName: String?) -> String? {
         guard let recordName, recordName != Home.currentUserOwnerName else { return nil }
         if recordName == ownerName {
-            return ownerDisplayName
+            return ownerDisplayName.flatMap { $0.isEmpty ? nil : $0 }
         }
-        return (accesses ?? []).first { access in
+        let name = (accesses ?? []).first { access in
             access.participantKey.split(separator: "\n").contains { $0 == recordName }
         }?.displayName
+        return name.flatMap { $0.isEmpty ? nil : $0 }
     }
 
     var activePlants: [Plant] {

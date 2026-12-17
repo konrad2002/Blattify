@@ -108,7 +108,7 @@ struct SyncStore {
         guard let (type, id) = SyncRecordType.parse(recordID.recordName) else { return nil }
         let zone = ZoneRef(recordID.zoneID)
         let meta = meta(recordID)
-        let record = RecordMapper.makeRecord(type: type, recordID: recordID, systemFields: meta?.systemFields)
+        let record = RecordMapper.makeRecord(type: type.rawValue, recordID: recordID, systemFields: meta?.systemFields)
         var includesPhoto = false
 
         /// The server already has this photo if the record exists there with the same fingerprint.
@@ -134,7 +134,8 @@ struct SyncStore {
         case .plant:
             guard let plant = id.flatMap(plant), plant.home?.zoneRef == zone else { return nil }
             let fingerprint = RecordMapper.fingerprint(of: plant.profilePhoto)
-            RecordMapper.populate(record, from: plant, includePhoto: needsPhoto(fingerprint))
+            RecordMapper.populate(record, from: plant, unseenParentID: unseenParentID(of: plant),
+                                  includePhoto: needsPhoto(fingerprint))
             return outgoing(fingerprint)
         case .event:
             guard let event = id.flatMap(event), event.plant?.home?.zoneRef == zone else { return nil }
@@ -153,6 +154,40 @@ struct SyncStore {
             RecordMapper.populate(record, from: code)
         }
         return outgoing(nil)
+    }
+
+    /// Builds the record with the user's own name for a shared home.
+    func makeNameRecord(for recordID: CKRecord.ID, entry: MemberNames.Entry) -> OutgoingRecord {
+        let meta = meta(recordID)
+        let record = RecordMapper.makeRecord(type: MemberNames.recordType, recordID: recordID, systemFields: meta?.systemFields)
+        record.encryptedValues[RecordMapper.Field.name] = entry.name
+        record.encryptedValues[RecordMapper.Field.modifiedAt] = entry.modifiedAt
+        let isUnchanged = meta?.systemFields != nil && meta?.contentHash == RecordMapper.contentHash(of: record)
+        return OutgoingRecord(record: record, fingerprint: nil, isUnchanged: isUnchanged)
+    }
+
+    /// The parent the server has for a plant, if it is not visible on this device.
+    private func unseenParentID(of plant: Plant) -> UUID? {
+        guard plant.parent == nil else { return nil }
+        let name = SyncRecordType.plant.recordName(for: plant.id)
+        let descriptor = FetchDescriptor<SyncRecordMeta>(predicate: #Predicate {
+            $0.recordName == name && $0.pendingParentID != nil
+        })
+        // No fetch limit: after a move there are two entries, and a limited fetch can return only the
+        // one that was just deleted, which is then dropped from the result.
+        return (try? context.fetch(descriptor))?.first?.pendingParentID.flatMap { SyncRecordType.parse($0)?.id }
+    }
+
+    /// Stores the sync state after a successful upload.
+    func didSave(_ record: CKRecord, fingerprint: String?) {
+        // Read before: after a move the parent is only remembered in the old zone.
+        let parsed = SyncRecordType.parse(record.recordID.recordName)
+        let savedPlant = parsed?.type == .plant ? parsed?.id.flatMap(plant) : nil
+        let unseenParent = savedPlant.flatMap(unseenParentID)
+        storeMeta(for: record, fingerprint: fingerprint)
+        if savedPlant != nil {
+            meta(record.recordID)?.pendingParentID = unseenParent.map(SyncRecordType.plant.recordName)
+        }
     }
 
     /// Stores the server's system fields (and a hash of its values) after a successful save or fetch.
@@ -224,7 +259,9 @@ struct SyncStore {
         case .home:
             let existing = home(for: zone)
             let home = existing ?? makeHome(for: zone)
-            if existing == nil || shouldApply(home.modifiedAt) {
+            // The empty personal home every new device starts with is newer, but never a user's choice.
+            let isUntouched = home.name.isEmpty && meta(record.recordID) == nil
+            if existing == nil || isUntouched || shouldApply(home.modifiedAt) {
                 RecordMapper.apply(record, to: home)
             }
             // The server's identity always wins (e.g. the personal home created on another device first),
@@ -350,16 +387,64 @@ struct SyncStore {
 
     /// Applies a zone's share: sharing state for the owner, role and access end for guests.
     /// - Parameter currentUserRecordName: The user's own record name, to find their access end date.
-    func applyShare(_ share: CKShare, currentUserRecordName: String?) {
+    /// - Returns: Access records to upload, because guests' identities became known.
+    @discardableResult
+    func applyShare(_ share: CKShare, currentUserRecordName: String?) -> [CKRecord.ID] {
         let zone = ZoneRef(share.recordID.zoneID)
         let home = home(for: zone) ?? makeHome(for: zone)
         if zone.isOwn {
             home.isShared = true
+            // Only completes known guests: new ones are added by the device that invited them, with
+            // the chosen end date.
+            return updateAccesses(of: home, from: share.guests).map {
+                zone.recordID(SyncRecordType.homeAccess.recordName(for: $0.id))
+            }
         } else {
             home.role = ShareRoles.role(isOwner: false, permission: share.currentUserParticipant?.permission)
-            home.ownerDisplayName = ShareManager.displayName(of: share.owner)
+            if let name = ShareManager.knownName(of: share.owner) {
+                home.ownerDisplayName = name
+            }
             updateAccessEnd(of: home, currentUserRecordName: currentUserRecordName)
+            return []
         }
+    }
+
+    /// A guest as reported by CloudKit.
+    struct Guest {
+        let key: ParticipantKey
+        /// `nil` if CloudKit doesn't tell.
+        let name: String?
+    }
+
+    /// Settings for guests that have no access entry yet.
+    struct NewGuests {
+        let accessEnd: Date?
+    }
+
+    /// Completes the identity and name of known guests, e.g. once they accepted the invitation.
+    /// - Parameter addNew: Creates entries for unknown guests; `nil` ignores them.
+    /// - Returns: The entries that changed.
+    @discardableResult
+    func updateAccesses(of home: Home, from guests: [Guest], addNew: NewGuests? = nil) -> [HomeAccess] {
+        var changed: [HomeAccess] = []
+        for guest in guests {
+            if let access = (home.accesses ?? []).first(where: { ParticipantKey(stored: $0.participantKey).matches(guest.key) }) {
+                let key = ParticipantKey(stored: access.participantKey).merged(with: guest.key).stored
+                let name = guest.name ?? access.displayName
+                guard key != access.participantKey || name != access.displayName else { continue }
+                access.participantKey = key
+                access.displayName = name
+                access.modifiedAt = .now
+                changed.append(access)
+            } else if let addNew, !guest.key.keys.isEmpty {
+                // Without any key the guest could never be recognised again.
+                let access = insert(HomeAccess(participantKey: guest.key.stored, displayName: guest.name ?? "",
+                                               expiresAt: addNew.accessEnd))
+                access.home = home
+                changed.append(access)
+            }
+        }
+        return changed
     }
 
     /// Guest side: copies the end date the owner set for this user.
@@ -402,6 +487,8 @@ struct SyncStore {
         if connect(parentID) {
             setPendingParent(nil, for: record)
         } else {
+            // Not the parent this device knew before.
+            clear()
             setPendingParent(parentType.recordName(for: parentID), for: record)
         }
     }
@@ -421,7 +508,10 @@ struct SyncStore {
             var linked = false
             switch type {
             case .plant:
-                if let child = plant(id), let parent = plant(parentID), !parent.isSelfOrDescendant(of: child) {
+                if let child = plant(id), child.parent != nil {
+                    // The user chose another parent meanwhile.
+                    linked = true
+                } else if let child = plant(id), let parent = plant(parentID), !parent.isSelfOrDescendant(of: child) {
                     child.parent = parent
                     linked = true
                 }

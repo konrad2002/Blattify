@@ -44,7 +44,7 @@ enum RecordMapper {
     }
 
     /// A record with the last known system fields (change tag), or a new one.
-    static func makeRecord(type: SyncRecordType, recordID: CKRecord.ID, systemFields: Data?) -> CKRecord {
+    static func makeRecord(type: String, recordID: CKRecord.ID, systemFields: Data?) -> CKRecord {
         if let systemFields,
            let unarchiver = try? NSKeyedUnarchiver(forReadingFrom: systemFields) {
             unarchiver.requiresSecureCoding = true
@@ -54,7 +54,7 @@ enum RecordMapper {
                 return record
             }
         }
-        return CKRecord(recordType: type.rawValue, recordID: recordID)
+        return CKRecord(recordType: type, recordID: recordID)
     }
 
     static func systemFields(of record: CKRecord) -> Data {
@@ -142,8 +142,11 @@ enum RecordMapper {
         return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
 
-    /// - Parameter includePhoto: `false` if the server already has this photo (only changed keys are sent).
-    static func populate(_ record: CKRecord, from plant: Plant, includePhoto: Bool = true) {
+    /// - Parameters:
+    ///   - unseenParentID: The plant's parent according to the server, if this device can't see it
+    ///     (it is in a home that is not shared with the user). Kept, so editing doesn't erase it.
+    ///   - includePhoto: `false` if the server already has this photo (only changed keys are sent).
+    static func populate(_ record: CKRecord, from plant: Plant, unseenParentID: UUID? = nil, includePhoto: Bool = true) {
         let values = record.encryptedValues
         values[Field.id] = plant.id.uuidString
         values[Field.code] = plant.code
@@ -156,7 +159,7 @@ enum RecordMapper {
         values[Field.wateringIntervalDays] = plant.wateringIntervalDays
         values[Field.createdAt] = plant.createdAt
         values[Field.modifiedAt] = plant.modifiedAt
-        values[Field.parentID] = plant.parent?.id.uuidString
+        values[Field.parentID] = (plant.parent?.id ?? unseenParentID)?.uuidString
         if includePhoto {
             record[Field.profilePhoto] = asset(for: plant.profilePhoto, name: record.recordID.recordName)
         }

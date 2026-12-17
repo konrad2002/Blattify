@@ -27,6 +27,9 @@ final class SyncCoordinator {
 
     var isRunning: Bool { privateEngine != nil }
 
+    /// Names people chose for themselves in shared homes.
+    let memberNames: MemberNames
+
     let container: ModelContainer
     @ObservationIgnored private let ckContainer: CKContainer
     @ObservationIgnored private let defaults: UserDefaults
@@ -59,6 +62,7 @@ final class SyncCoordinator {
     init(container: ModelContainer, defaults: UserDefaults = .standard) {
         self.container = container
         self.defaults = defaults
+        memberNames = MemberNames(defaults: defaults)
         ckContainer = CKContainer(identifier: Persistence.cloudKitContainerIdentifier)
         isEnabled = defaults.object(forKey: Keys.enabled) as? Bool ?? true
         hasCompletedInitialUpload = defaults.bool(forKey: Keys.initialUploadDone)
@@ -115,6 +119,7 @@ final class SyncCoordinator {
         }
         collectLocalChanges()
         repairMovedRecordsIfNeeded()
+        publishMyName()
         updatePendingCount()
         Task { await completeFirstFetch() }
     }
@@ -318,6 +323,28 @@ final class SyncCoordinator {
         updatePendingCount()
     }
 
+    /// Changes the user's own name and sends it to all shared homes.
+    func setMyName(_ name: String) {
+        guard memberNames.setMyName(name) else { return }
+        publishMyName()
+    }
+
+    /// Queues the user's name for every shared home they can edit. Homes that already have it are
+    /// skipped when the batch is built.
+    func publishMyName() {
+        guard isRunning, memberNames.mine != nil, let currentUserRecordName else { return }
+        let homes = (try? makeSyncContext().fetch(FetchDescriptor<Home>())) ?? []
+        let recordName = MemberNames.recordName(for: currentUserRecordName)
+        enqueue(homes.filter { $0.isSharedWithOthers && $0.canEdit() }.map { .saveRecord($0.zoneRef, recordName: recordName) })
+    }
+
+    private func makeNameRecord(for recordID: CKRecord.ID, store: SyncStore) -> OutgoingRecord? {
+        guard let currentUserRecordName, let mine = memberNames.mine,
+              recordID.recordName == MemberNames.recordName(for: currentUserRecordName),
+              store.home(for: ZoneRef(recordID.zoneID))?.canEdit() == true else { return nil }
+        return store.makeNameRecord(for: recordID, entry: mine)
+    }
+
     /// Queues every own home with all its content (first sync, sign-in, account switch).
     func enqueueAllLocalData() {
         let context = makeSyncContext()
@@ -356,6 +383,7 @@ final class SyncCoordinator {
             historyToken = latest
         }
         enqueue(operations)
+        publishMyName()
     }
 
     private func makeSyncContext() -> ModelContext {
@@ -402,8 +430,10 @@ final class SyncCoordinator {
                 records: records.filter { !($0 is CKShare) },
                 deletions: changes.deletions.filter { $0.recordType != CKRecord.SystemType.share }.map(\.recordID)
             )
-            for share in shares {
-                store.applyShare(share, currentUserRecordName: currentUserRecordName)
+            let accessUploads = shares.flatMap { store.applyShare($0, currentUserRecordName: currentUserRecordName) }
+            for record in records where record.recordType == MemberNames.recordType {
+                memberNames.apply(record, me: currentUserRecordName)
+                store.storeMeta(for: record)
             }
             for deletion in changes.deletions where deletion.recordType == CKRecord.SystemType.share {
                 store.removeShare(in: ZoneRef(deletion.recordID.zoneID))
@@ -415,7 +445,10 @@ final class SyncCoordinator {
             }
             save(context)
             appliedChangesCount += 1
-            enqueue(uploads.map { .saveRecord(ZoneRef($0.zoneID), recordName: $0.recordName) })
+            enqueue((uploads + accessUploads).map { .saveRecord(ZoneRef($0.zoneID), recordName: $0.recordName) })
+            if !shares.isEmpty {
+                publishMyName()
+            }
 
         case .sentRecordZoneChanges(let sent):
             handleSentRecordChanges(sent, scope: scope)
@@ -504,7 +537,7 @@ final class SyncCoordinator {
         var followUps: [SyncOperation] = []
 
         for record in sent.savedRecords {
-            store.storeMeta(for: record, fingerprint: sentFingerprints.removeValue(forKey: record.recordID))
+            store.didSave(record, fingerprint: sentFingerprints.removeValue(forKey: record.recordID))
             if store.isMisplaced(record.recordID) {
                 // Moved again or deleted while the upload was running.
                 followUps.append(.deleteRecord(ZoneRef(record.recordID.zoneID), recordName: record.recordID.recordName))
@@ -517,6 +550,12 @@ final class SyncCoordinator {
             let recordID = failure.record.recordID
             sentFingerprints.removeValue(forKey: recordID)
             switch failure.error.code {
+            case .serverRecordChanged where failure.record.recordType == MemberNames.recordType:
+                guard let serverRecord = failure.error.serverRecord else { continue }
+                // The name changed on another device of the user: the newer one is sent again.
+                memberNames.apply(serverRecord, me: currentUserRecordName)
+                store.storeMeta(for: serverRecord)
+                retry.append(.saveRecord(recordID))
             case .serverRecordChanged:
                 guard let serverRecord = failure.error.serverRecord,
                       let (type, id) = SyncRecordType.parse(recordID.recordName) else { continue }
@@ -607,6 +646,8 @@ final class SyncCoordinator {
                 home.accesses?.forEach(context.delete)
             }
             save(context)
+            memberNames.forgetOthers()
+            currentUserRecordName = nil
             stopEngines()
             resetState()
             Task { await refreshAccountAndEngines() }
@@ -642,7 +683,7 @@ final class SyncCoordinator {
         for change in changes {
             guard case .saveRecord(let recordID) = change else { continue }
             // Gone, moved elsewhere, or the server already has exactly this content.
-            guard let outgoing = store.makeRecord(for: recordID), !outgoing.isUnchanged else {
+            guard let outgoing = store.makeRecord(for: recordID) ?? makeNameRecord(for: recordID, store: store), !outgoing.isUnchanged else {
                 obsolete.append(change)
                 // Moved by another device: the change belongs to the new zone now.
                 if let (type, id) = SyncRecordType.parse(recordID.recordName), let id,
