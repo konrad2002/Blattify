@@ -73,7 +73,7 @@ struct PlantListView: View {
     }
 
     private var selectedHome: Home? {
-        HomeRules.resolveSelection(router.selectedHomeID, in: sortedHomes)
+        HomeRules.resolveSelection(router.selectedHomeID, in: sortedHomes, current: router.selectedHome)
     }
 
     /// Active plants of the selected home.
@@ -119,6 +119,12 @@ struct PlantListView: View {
             }
             .onChange(of: selectedHome, initial: true) { _, home in
                 router.selectedHome = home
+            }
+            .onChange(of: selectedHome?.id) { _, id in
+                // Sync replaced the id of the selected home: keep it selected, also after a restart.
+                if let id, let selected = router.selectedHomeID, selected != id {
+                    router.selectedHomeID = id
+                }
             }
             .sheet(item: $sharingHome) { home in
                 InviteSheet(home: home)

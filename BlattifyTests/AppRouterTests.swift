@@ -31,6 +31,24 @@ struct AppRouterTests {
         #expect(router.unknownCode?.rawValue == "ZZ-ZZ")
     }
 
+    /// E.g. a scanned label without a plant while a view-only home is shown: the form gets that home
+    /// and asks for another one.
+    @Test func newPlantRequestKeepsAViewOnlyHome() {
+        let home = Home(name: "Anna's Flat")
+        home.ownerName = "_anna"
+        home.role = .viewer
+        container.mainContext.insert(home)
+        let router = AppRouter(defaults: UserDefaults(suiteName: "AppRouterTests") ?? .standard)
+        router.selectedHome = home
+        router.createPlant()
+        #expect(router.newPlantRequest?.home == home)
+
+        let parent = Plant(code: "CD-45", name: "Fern", home: home)
+        container.mainContext.insert(parent)
+        router.createPlant(fromCutting: PlantEvent(kind: .cutting), of: parent)
+        #expect(router.newPlantRequest?.home == home)
+    }
+
     @Test func foreignURLIsIgnored() throws {
         let router = AppRouter()
         let url = try #require(URL(string: "https://example.com/plant/AB-23"))

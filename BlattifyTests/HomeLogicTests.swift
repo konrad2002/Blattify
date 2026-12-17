@@ -87,12 +87,27 @@ struct HomeLogicTests {
         #expect(HomeRules.resolveSelection(nil, in: homes) == personal)
     }
 
-    @Test func newPlantsGoIntoEditableSelectedHome() {
+    @Test func homeStaysSelectedWhenSyncReplacesItsID() throws {
+        let joined = makeGuestHome(role: .editor)
+        let homes = [personal, joined]
+        let temporaryID = joined.id
+        joined.id = UUID()
+        #expect(HomeRules.resolveSelection(temporaryID, in: homes, current: joined) == joined)
+        // Deleted, or deselected on purpose.
+        #expect(HomeRules.resolveSelection(temporaryID, in: [personal], current: joined) == personal)
+        #expect(HomeRules.resolveSelection(nil, in: homes, current: joined) == personal)
+    }
+
+    @Test func newPlantsNeverSilentlyChangeTheirHome() {
         let viewOnly = makeGuestHome(role: .viewer)
         let editable = makeGuestHome(role: .editor)
         let homes = [personal, viewOnly, editable]
-        #expect(HomeRules.homeForNewPlant(selected: editable, homes: homes) == editable)
-        #expect(HomeRules.homeForNewPlant(selected: viewOnly, homes: homes) == personal)
+        #expect(HomeRules.homeForNewPlant(requested: editable, homes: homes) == editable)
+        #expect(HomeRules.homeForNewPlant(requested: viewOnly, homes: homes) == nil)
+        #expect(HomeRules.homeForNewPlant(requested: nil, homes: homes) == personal)
+        let now = Date.now
+        editable.accessUntil = now.addingTimeInterval(-60)
+        #expect(HomeRules.homeForNewPlant(requested: editable, homes: homes, now: now) == nil)
     }
 
     @Test func reminderNameIncludesHomeOnlyWhenNeeded() {

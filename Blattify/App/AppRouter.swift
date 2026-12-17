@@ -31,7 +31,8 @@ struct NewPlantRequest: Identifiable {
     let id = UUID()
     var presetCode: PlantCode?
     var cutting: CuttingSource?
-    /// Home the new plant is created in; `nil` uses the personal home.
+    /// Home the plant should be created in; `nil` uses the personal home. If the user can't edit it,
+    /// the form asks for another one.
     var home: Home?
 }
 
@@ -113,15 +114,14 @@ final class AppRouter {
         }
     }
 
-    /// New plants go into the selected home (if editable).
+    /// New plants go into the selected home.
     func createPlant(presetCode: PlantCode? = nil) {
-        newPlantRequest = NewPlantRequest(presetCode: presetCode, home: selectedHome.flatMap { $0.canEdit() ? $0 : nil })
+        newPlantRequest = NewPlantRequest(presetCode: presetCode, home: selectedHome)
     }
 
-    /// Opens the new-plant form prefilled from a cutting of `parent`, in the parent's home if possible.
+    /// Opens the new-plant form prefilled from a cutting of `parent`, in the parent's home.
     func createPlant(fromCutting event: PlantEvent, of parent: Plant) {
-        let home = parent.home.flatMap { $0.canEdit() ? $0 : nil }
-        newPlantRequest = NewPlantRequest(cutting: CuttingSource(parent: parent, event: event), home: home)
+        newPlantRequest = NewPlantRequest(cutting: CuttingSource(parent: parent, event: event), home: parent.home)
     }
 
     /// Leaves all screens showing `plant`, then deletes it once the navigation animation is done

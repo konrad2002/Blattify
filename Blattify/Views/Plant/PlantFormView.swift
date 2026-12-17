@@ -9,7 +9,7 @@ struct PlantFormView: View {
     var presetCode: PlantCode? = nil
     /// Prefills a new plant grown from a cutting (parent, species, name, date).
     var cutting: CuttingSource? = nil
-    /// Home of a new plant; `nil` uses the personal home.
+    /// Requested home of a new plant; `nil` uses the personal home.
     var initialHome: Home? = nil
     /// Called after a new plant was inserted.
     var onCreate: (Plant) -> Void = { _ in }
@@ -35,6 +35,8 @@ struct PlantFormView: View {
     @State private var didLoad = false
     @State private var notificationsDenied = false
     @State private var home: Home?
+    /// The requested home if no plants can be added to it; another one has to be chosen.
+    @State private var unavailableHome: Home?
     @State private var isConfirmingMove = false
     @FocusState private var isSpeciesFocused: Bool
     @Environment(\.openURL) private var openURL
@@ -46,15 +48,19 @@ struct PlantFormView: View {
     }
 
     private var canSave: Bool {
-        !trimmedName.isEmpty && !code.isEmpty && !isProcessingPhoto
+        !trimmedName.isEmpty && !code.isEmpty && !isProcessingPhoto && (!isNew || home != nil)
     }
 
     var body: some View {
         NavigationStack {
             Form {
+                // For a new plant first, so it is clear where it will be created.
+                if isNew && (homeChoices.count > 1 || unavailableHome != nil || home == nil) {
+                    homeSection
+                }
                 photoSection
                 detailsSection
-                if homeChoices.count > 1 {
+                if !isNew && homeChoices.count > 1 {
                     homeSection
                 }
                 acquiredSection
@@ -173,12 +179,17 @@ struct PlantFormView: View {
     private var homeSection: some View {
         Section {
             Picker("Home", selection: $home) {
+                if home == nil {
+                    Text("Choose…").tag(Home?.none)
+                }
                 ForEach(homeChoices) { choice in
                     Text(choice.displayName).tag(Optional(choice))
                 }
             }
         } footer: {
-            if !isNew && home != plant?.home {
+            if let unavailableHome, home == nil {
+                Text("You can't add plants to “\(unavailableHome.displayName)”. Choose another home.")
+            } else if !isNew && home != plant?.home {
                 Text("The plant moves with all its entries and photos.")
             }
         }
@@ -284,7 +295,8 @@ struct PlantFormView: View {
             photoData = plant.profilePhoto
             home = plant.home
         } else {
-            home = initialHome ?? homes.first { $0.isPersonal && $0.isOwnedByMe }
+            home = HomeRules.homeForNewPlant(requested: initialHome, homes: homes)
+            unavailableHome = home == nil ? initialHome : nil
             do {
                 let usedCodes = try modelContext.usedPlantCodes()
                 if let presetCode, !usedCodes.contains(presetCode.rawValue) {
@@ -342,6 +354,13 @@ struct PlantFormView: View {
     }
 
     private func save() {
+        if isNew, let home, !homes.contains(home) || !home.canEdit() {
+            // Access ended or the home was deleted while the form was open.
+            unavailableHome = homes.contains(home) ? home : nil
+            self.home = nil
+            errorMessage = String(localized: "You can no longer add plants to this home. Choose another one.")
+            return
+        }
         let target = plant ?? Plant(code: code, name: trimmedName)
         target.name = trimmedName
         target.species = species.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -353,7 +372,7 @@ struct PlantFormView: View {
 
         if isNew {
             modelContext.insert(target)
-            target.home = home ?? (try? modelContext.personalHome())
+            target.home = home
             cutting?.event.resultingPlantID = target.id
         } else if let home, home != target.home, HomeRules.canMove(from: target.home, to: home) {
             target.home = home

@@ -24,17 +24,26 @@ enum HomeRules {
     }
 
     /// The home to show: the selected one if it still exists, otherwise the personal home.
-    static func resolveSelection(_ selectedID: UUID?, in homes: [Home]) -> Home? {
-        if let selectedID, let home = homes.first(where: { $0.id == selectedID }) {
-            return home
+    /// - Parameter current: The home shown so far. Sync can replace a home's `id` (a joined home has a
+    ///   temporary one until its record arrives); the same home then stays selected.
+    static func resolveSelection(_ selectedID: UUID?, in homes: [Home], current: Home? = nil) -> Home? {
+        if let selectedID {
+            if let home = homes.first(where: { $0.id == selectedID }) {
+                return home
+            }
+            if let current, homes.contains(current) {
+                return current
+            }
         }
         return homes.first { $0.isPersonal && $0.isOwnedByMe } ?? homes.first
     }
 
-    /// Home for a new plant: the selected home if editable, otherwise the personal home.
-    static func homeForNewPlant(selected: Home?, homes: [Home], now: Date = .now) -> Home? {
-        if let selected, selected.canEdit(now: now) {
-            return selected
+    /// Home for a new plant: the requested home, or the personal home if none was requested.
+    /// - Returns: `nil` if the user can't add plants to the requested home. They have to choose another
+    ///   one; the plant must not silently end up somewhere else.
+    static func homeForNewPlant(requested: Home?, homes: [Home], now: Date = .now) -> Home? {
+        if let requested {
+            return requested.canEdit(now: now) ? requested : nil
         }
         return homes.first { $0.isPersonal && $0.isOwnedByMe }
     }
