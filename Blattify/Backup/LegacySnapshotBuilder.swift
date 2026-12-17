@@ -1,5 +1,5 @@
+import CoreData
 import Foundation
-import SwiftData
 
 /// Converts the content of the old (1.x) store into a `BackupSnapshot`, so the regular,
 /// duplicate-free import merge can move it into the new store.
@@ -8,77 +8,90 @@ enum LegacySnapshotBuilder {
     ///   - knownPhotoIDs: Photos that already exist in the new store; their image data is not loaded.
     ///   - plantIDsWithProfilePhoto: Plants that already have a profile photo in the new store.
     static func makeSnapshot(
-        from context: ModelContext,
+        from context: NSManagedObjectContext,
         knownPhotoIDs: Set<UUID> = [],
         plantIDsWithProfilePhoto: Set<UUID> = [],
         now: Date = .now
     ) throws -> BackupSnapshot {
         var files: [String: Data] = [:]
 
-        func photoDTOs(_ photos: [BlattifySchemaV1.EventPhoto]?) -> [PhotoDTO] {
-            (photos ?? []).sorted { $0.createdAt < $1.createdAt }.map { photo in
-                let path = BackupCoding.photoPath(for: photo.id)
+        func fetch(_ entity: String) throws -> [NSManagedObject] {
+            try context.fetch(NSFetchRequest<NSManagedObject>(entityName: entity))
+        }
+
+        func related(_ object: NSManagedObject, _ key: String, sortedBy dateKey: String) -> [NSManagedObject] {
+            (object.value(forKey: key) as? Set<NSManagedObject> ?? [])
+                .sorted { $0.legacyDate(dateKey) < $1.legacyDate(dateKey) }
+        }
+
+        func photoDTOs(of object: NSManagedObject) -> [PhotoDTO] {
+            related(object, "photos", sortedBy: "createdAt").compactMap { photo in
+                guard let id = photo.legacy("id", as: UUID.self) else { return nil }
+                let path = BackupCoding.photoPath(for: id)
                 // External storage is loaded lazily, so skipping known photos avoids reading them.
-                if !knownPhotoIDs.contains(photo.id), let data = photo.imageData {
+                if !knownPhotoIDs.contains(id), let data = photo.legacy("imageData", as: Data.self) {
                     files[path] = data
                 }
-                return PhotoDTO(id: photo.id, file: path, createdAt: photo.createdAt)
+                return PhotoDTO(id: id, file: path, createdAt: photo.legacyDate("createdAt"))
             }
         }
 
-        let plants = try context.fetch(FetchDescriptor<BlattifySchemaV1.Plant>(sortBy: [SortDescriptor(\.createdAt)]))
-        let plantDTOs = plants.map { plant -> PlantDTO in
+        let plants = try fetch("Plant").sorted { $0.legacyDate("createdAt") < $1.legacyDate("createdAt") }
+        let plantDTOs = plants.compactMap { plant -> PlantDTO? in
+            guard let id = plant.legacy("id", as: UUID.self) else { return nil }
             var profilePath: String?
-            if !plantIDsWithProfilePhoto.contains(plant.id), let data = plant.profilePhoto {
-                let path = BackupCoding.profilePhotoPath(for: plant.id)
+            if !plantIDsWithProfilePhoto.contains(id), let data = plant.legacy("profilePhoto", as: Data.self) {
+                let path = BackupCoding.profilePhotoPath(for: id)
                 files[path] = data
                 profilePath = path
             }
-            let events = (plant.events ?? []).sorted { $0.date < $1.date }.map { event in
-                EventDTO(
-                    id: event.id,
-                    date: event.date,
-                    kind: event.kindRaw,
-                    wateringKind: event.wateringKindRaw,
-                    fertilizerName: event.fertilizerName,
-                    fertilizerAmount: event.fertilizerAmount,
-                    potDiameterCm: event.potDiameterCm,
-                    substrate: event.substrate,
-                    resultingPlantID: event.resultingPlantID,
-                    note: event.note,
-                    photos: photoDTOs(event.photos)
+            let events = related(plant, "events", sortedBy: "date").compactMap { event -> EventDTO? in
+                guard let id = event.legacy("id", as: UUID.self) else { return nil }
+                return EventDTO(
+                    id: id,
+                    date: event.legacyDate("date"),
+                    kind: event.legacyString("kindRaw"),
+                    wateringKind: event.legacy("wateringKindRaw"),
+                    fertilizerName: event.legacy("fertilizerName"),
+                    fertilizerAmount: event.legacy("fertilizerAmount"),
+                    potDiameterCm: event.legacy("potDiameterCm"),
+                    substrate: event.legacy("substrate"),
+                    resultingPlantID: event.legacy("resultingPlantID"),
+                    note: event.legacyString("note"),
+                    photos: photoDTOs(of: event)
                 )
             }
-            let infestations = (plant.infestations ?? []).sorted { $0.startDate < $1.startDate }.map { infestation in
-                InfestationDTO(
-                    id: infestation.id,
-                    pestType: infestation.pestTypeRaw,
-                    customPestName: infestation.customPestName,
-                    startDate: infestation.startDate,
-                    resolvedDate: infestation.resolvedDate,
-                    notes: infestation.notes,
-                    photos: photoDTOs(infestation.photos)
+            let infestations = related(plant, "infestations", sortedBy: "startDate").compactMap { infestation -> InfestationDTO? in
+                guard let id = infestation.legacy("id", as: UUID.self) else { return nil }
+                return InfestationDTO(
+                    id: id,
+                    pestType: infestation.legacyString("pestTypeRaw"),
+                    customPestName: infestation.legacy("customPestName"),
+                    startDate: infestation.legacyDate("startDate"),
+                    resolvedDate: infestation.legacy("resolvedDate"),
+                    notes: infestation.legacyString("notes"),
+                    photos: photoDTOs(of: infestation)
                 )
             }
             return PlantDTO(
-                id: plant.id,
-                code: plant.code,
-                name: plant.name,
-                species: plant.species,
-                acquiredDate: plant.acquiredDate,
-                notes: plant.notes,
-                status: plant.statusRaw,
-                statusDate: plant.statusDate,
-                wateringIntervalDays: plant.wateringIntervalDays,
-                parentID: plant.parent?.id,
+                id: id,
+                code: plant.legacyString("code"),
+                name: plant.legacyString("name"),
+                species: plant.legacyString("species"),
+                acquiredDate: plant.legacy("acquiredDate"),
+                notes: plant.legacyString("notes"),
+                status: plant.legacyString("statusRaw"),
+                statusDate: plant.legacy("statusDate"),
+                wateringIntervalDays: plant.legacy("wateringIntervalDays"),
+                parentID: plant.legacy("parent", as: NSManagedObject.self)?.legacy("id"),
                 profilePhotoFile: profilePath,
-                createdAt: plant.createdAt,
+                createdAt: plant.legacyDate("createdAt"),
                 events: events,
                 infestations: infestations
             )
         }
 
-        let retiredCodes = try context.fetch(FetchDescriptor<BlattifySchemaV1.RetiredPlantCode>()).map(\.code).sorted()
+        let retiredCodes = try fetch("RetiredPlantCode").map { $0.legacyString("code") }.sorted()
         let backup = BackupDTO(
             formatVersion: BackupDTO.currentFormatVersion,
             exportedAt: now,
@@ -87,5 +100,19 @@ enum LegacySnapshotBuilder {
             retiredCodes: retiredCodes
         )
         return BackupSnapshot(backup: backup, files: files)
+    }
+}
+
+private extension NSManagedObject {
+    func legacy<T>(_ key: String, as type: T.Type = T.self) -> T? {
+        value(forKey: key) as? T
+    }
+
+    func legacyString(_ key: String) -> String {
+        legacy(key) ?? ""
+    }
+
+    func legacyDate(_ key: String) -> Date {
+        legacy(key) ?? .distantPast
     }
 }

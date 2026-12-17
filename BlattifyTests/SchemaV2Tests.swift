@@ -1,3 +1,4 @@
+import CoreData
 import Foundation
 import SwiftData
 import Testing
@@ -59,27 +60,25 @@ struct SchemaV2Tests {
         #expect(home.displayName == "Kitchen")
     }
 
-    /// Spike: the frozen legacy schema and the new schema share entity names; both containers
-    /// must work side by side in one process.
-    @Test func legacyAndNewContainersCoexist() throws {
-        let legacy = try Persistence.makeLegacyContainer(inMemory: true)
+    /// The old store shares its entity names with the new schema. Both must work side by side in one
+    /// process, no matter which one is opened first.
+    @Test(arguments: [true, false]) func legacyAndNewStoresCoexist(legacyFirst: Bool) throws {
+        let first = legacyFirst ? try LegacyFixture() : nil
         let current = try Persistence.makeContainer(inMemory: true)
+        let legacy = try first ?? LegacyFixture()
 
-        let oldPlant = BlattifySchemaV1.Plant(code: "AB-23", name: "Old")
-        legacy.mainContext.insert(oldPlant)
-        let oldEvent = BlattifySchemaV1.PlantEvent(kindRaw: "watering")
-        legacy.mainContext.insert(oldEvent)
-        oldEvent.plant = oldPlant
-        try legacy.mainContext.save()
+        for round in 1...2 {
+            let old = legacy.insertPlant(code: "AB-2\(round + 1)", name: "Old")
+            legacy.insert("PlantEvent", ["id": UUID(), "date": Date.now, "kindRaw": "watering", "plant": old.object])
+            try legacy.context.save()
+            current.mainContext.insert(Plant(code: "CD-4\(round + 1)", name: "New"))
+            try current.mainContext.save()
+        }
 
-        current.mainContext.insert(Plant(code: "CD-45", name: "New"))
-        try current.mainContext.save()
-
-        let legacyPlants = try legacy.mainContext.fetch(FetchDescriptor<BlattifySchemaV1.Plant>())
-        let currentPlants = try current.mainContext.fetch(FetchDescriptor<Plant>())
-        #expect(legacyPlants.map(\.name) == ["Old"])
-        #expect(legacyPlants.first?.events?.count == 1)
-        #expect(currentPlants.map(\.name) == ["New"])
+        let snapshot = try LegacySnapshotBuilder.makeSnapshot(from: legacy.store.makeContext())
+        #expect(snapshot.backup.plants.map(\.name) == ["Old", "Old"])
+        #expect(snapshot.backup.plants.allSatisfy { $0.events.count == 1 })
+        #expect(try current.mainContext.fetch(FetchDescriptor<Plant>()).map(\.name) == ["New", "New"])
     }
 
     /// Spike: history tombstones keep the `id` of deleted models, and transactions carry their author.

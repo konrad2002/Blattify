@@ -30,6 +30,7 @@ struct BlattifyApp: App {
             let sync = SyncCoordinator(container: container)
             let migrator = LegacyMigrator(container: container)
             migrator.hasPendingUploads = { sync.hasPendingUploads }
+            sync.beforeFirstUpload = { migrator.reconcileWithFirstFetch() }
             modelContainer = container
             reminderCoordinator = ReminderCoordinator(container: container)
             legacyMigrator = migrator

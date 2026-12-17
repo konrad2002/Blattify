@@ -38,11 +38,21 @@ final class SyncCoordinator {
     @ObservationIgnored private var sentFingerprints: [CKRecord.ID: String] = [:]
     @ObservationIgnored private let logger = Logger(subsystem: "com.konradweiss.Blattify", category: "Sync")
 
+    /// Nothing is uploaded before both databases were fetched completely once. Otherwise a device that
+    /// just migrated its old data would upload plants another device has already moved or deleted.
+    @ObservationIgnored private var hasCompletedFirstFetch: Bool
+    @ObservationIgnored private var isCompletingFirstFetch = false
+    @ObservationIgnored private var firstFetchHadErrors = false
+    @ObservationIgnored private var lastFirstFetchAttempt: Date?
+    /// Runs once after the first complete fetch, before the first upload.
+    @ObservationIgnored var beforeFirstUpload: () -> Void = {}
+
     private enum Keys {
         static let enabled = "sync.enabled"
         static let historyToken = "sync.historyToken"
         static let initialUploadDone = "sync.initialUploadDone"
         static let lastFetchDate = "sync.lastFetchDate"
+        static let firstFetchDone = "sync.firstFetchDone"
         static let movedRecordsRepaired = "sync.movedRecordsRepaired"
     }
 
@@ -52,6 +62,7 @@ final class SyncCoordinator {
         ckContainer = CKContainer(identifier: Persistence.cloudKitContainerIdentifier)
         isEnabled = defaults.object(forKey: Keys.enabled) as? Bool ?? true
         hasCompletedInitialUpload = defaults.bool(forKey: Keys.initialUploadDone)
+        hasCompletedFirstFetch = defaults.bool(forKey: Keys.firstFetchDone)
         lastFetchDate = defaults.object(forKey: Keys.lastFetchDate) as? Date
     }
 
@@ -105,6 +116,43 @@ final class SyncCoordinator {
         collectLocalChanges()
         repairMovedRecordsIfNeeded()
         updatePendingCount()
+        Task { await completeFirstFetch() }
+    }
+
+    /// Fetches both databases and then allows uploads. Retried on the next fetch if it fails.
+    private func completeFirstFetch() async {
+        guard !hasCompletedFirstFetch, !isCompletingFirstFetch, let privateEngine, let sharedEngine else { return }
+        isCompletingFirstFetch = true
+        defer { isCompletingFirstFetch = false }
+        firstFetchHadErrors = false
+        lastFirstFetchAttempt = .now
+        do {
+            try await privateEngine.fetchChanges()
+            try await sharedEngine.fetchChanges()
+        } catch {
+            lastErrorMessage = error.localizedDescription
+            return
+        }
+        // The engines may have been replaced meanwhile (account change, sync turned off).
+        guard !firstFetchHadErrors, self.privateEngine === privateEngine else { return }
+        beforeFirstUpload()
+        hasCompletedFirstFetch = true
+        defaults.set(true, forKey: Keys.firstFetchDone)
+        do {
+            try await privateEngine.sendChanges()
+            try await sharedEngine.sendChanges()
+        } catch {
+            lastErrorMessage = error.localizedDescription
+        }
+        updatePendingCount()
+    }
+
+    /// The engine fetched by itself (e.g. back online) while uploads were still on hold.
+    private func retryFirstFetchIfNeeded(now: Date = .now) {
+        guard !hasCompletedFirstFetch, !isCompletingFirstFetch else { return }
+        if let lastFirstFetchAttempt, now.timeIntervalSince(lastFirstFetchAttempt) < 30 { return }
+        // Not from within the event handler: the engine must not be asked to fetch there.
+        Task { await completeFirstFetch() }
     }
 
     /// Earlier versions did not upload plants that were moved to another home. Queues everything
@@ -138,6 +186,7 @@ final class SyncCoordinator {
             await refreshAccountAndEngines()
         }
         collectLocalChanges()
+        await completeFirstFetch()
         for engine in [privateEngine, sharedEngine].compactMap(\.self) {
             do {
                 try await engine.fetchChanges()
@@ -152,7 +201,7 @@ final class SyncCoordinator {
     /// When the app comes back: fetch if the last fetch is older than five minutes.
     func fetchIfStale(now: Date = .now) async {
         guard isRunning else { return }
-        if let lastFetchDate, now.timeIntervalSince(lastFetchDate) < 5 * 60 { return }
+        if hasCompletedFirstFetch, let lastFetchDate, now.timeIntervalSince(lastFetchDate) < 5 * 60 { return }
         await syncNow()
     }
 
@@ -200,6 +249,9 @@ final class SyncCoordinator {
         }
         hasCompletedInitialUpload = false
         defaults.set(false, forKey: Keys.initialUploadDone)
+        hasCompletedFirstFetch = false
+        lastFirstFetchAttempt = nil
+        defaults.set(false, forKey: Keys.firstFetchDone)
     }
 
     // MARK: - Outgoing changes
@@ -382,6 +434,7 @@ final class SyncCoordinator {
                 SyncStore(context: context).home(for: ZoneRef(fetch.zoneID))?.lastFetchedAt = .now
                 save(context)
             } else if let error = fetch.error {
+                firstFetchHadErrors = true
                 lastErrorMessage = error.localizedDescription
             }
 
@@ -391,6 +444,7 @@ final class SyncCoordinator {
             defaults.set(lastFetchDate, forKey: Keys.lastFetchDate)
             lastErrorMessage = nil
             markAllHomesFetched(scope: scope)
+            retryFirstFetchIfNeeded()
 
         case .willSendChanges:
             isSending = true
@@ -574,7 +628,8 @@ final class SyncCoordinator {
 
     fileprivate func nextBatch(_ context: CKSyncEngine.SendChangesContext,
                                scope: CKDatabase.Scope) async -> CKSyncEngine.RecordZoneChangeBatch? {
-        guard let engine = engine(for: scope) else { return nil }
+        // Pending changes stay queued; `completeFirstFetch` sends them.
+        guard hasCompletedFirstFetch, let engine = engine(for: scope) else { return nil }
         let pending = engine.state.pendingRecordZoneChanges.filter { context.options.scope.contains($0) }
         guard !pending.isEmpty else { return nil }
 

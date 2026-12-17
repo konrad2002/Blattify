@@ -2,7 +2,8 @@ import Foundation
 import SwiftData
 
 /// Frozen copy of the models of app versions up to 1.x, whose store was synced by SwiftData's
-/// built-in CloudKit mirroring. Only used to read that old store during the migration into homes.
+/// built-in CloudKit mirroring. Only describes that store to Core Data (see `LegacyStore`); never use
+/// these classes in a `ModelContainer`, they would be mixed up with today's models.
 ///
 /// Do not change anything here: entity names, property names, relationships and attributes must
 /// match the old store exactly, so it opens without a migration.
@@ -117,9 +118,4 @@ nonisolated enum BlattifySchemaV1: VersionedSchema {
             self.retiredAt = retiredAt
         }
     }
-}
-
-nonisolated enum LegacyMigrationPlan: SchemaMigrationPlan {
-    static var schemas: [any VersionedSchema.Type] { [BlattifySchemaV1.self] }
-    static var stages: [MigrationStage] { [] }
 }

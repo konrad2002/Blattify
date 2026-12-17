@@ -40,9 +40,10 @@ final class LegacyMigrator {
     /// Set by the sync layer; cleanup is only offered when nothing is waiting to be uploaded.
     @ObservationIgnored var hasPendingUploads: () -> Bool = { false }
 
+    nonisolated private static let logger = Logger(subsystem: "com.konradweiss.Blattify", category: "Migration")
     private let container: ModelContainer
     private let defaults: UserDefaults
-    @ObservationIgnored private var legacyContainer: ModelContainer?
+    @ObservationIgnored private var legacyStore: LegacyStore?
     @ObservationIgnored private var pendingMerge: Task<Void, Never>?
     @ObservationIgnored private var observer: Task<Void, Never>?
 
@@ -112,16 +113,21 @@ final class LegacyMigrator {
     }
 
     private func openAndMerge() {
-        guard legacyContainer == nil else { return }
+        guard legacyStore == nil else { return }
+        let store: LegacyStore
         do {
-            legacyContainer = try Persistence.makeLegacyContainer()
+            store = try LegacyStore(.appDefault)
         } catch {
+            Self.logger.error("Opening the old store failed: \(error.localizedDescription, privacy: .public)")
             return
         }
+        legacyStore = store
         mergeNow()
-        // The new store has no CloudKit mirroring, so remote changes come from the old store.
+        // Only changes of the old store; the new store posts the same notification on every save.
+        let coordinator = store.container.persistentStoreCoordinator
         observer = Task { [weak self] in
-            for await _ in NotificationCenter.default.notifications(named: .NSPersistentStoreRemoteChange).map({ _ in () }) {
+            for await _ in NotificationCenter.default
+                .notifications(named: .NSPersistentStoreRemoteChange, object: coordinator).map({ _ in () }) {
                 self?.scheduleMerge()
             }
         }
@@ -137,13 +143,13 @@ final class LegacyMigrator {
     }
 
     private func mergeNow() {
-        guard let legacyContainer else { return }
+        guard let legacyStore else { return }
         let now = Date.now
         do {
             var migratedIDs = loadMigratedIDs()
             let context = ModelContext(container)
             context.author = Persistence.legacyAuthor
-            let summary = try Self.merge(from: legacyContainer.mainContext, into: context,
+            let summary = try Self.merge(from: legacyStore.makeContext(), into: context,
                                          migratedIDs: &migratedIDs)
             saveMigratedIDs(migratedIDs)
             if !summary.isEmpty {
@@ -157,6 +163,7 @@ final class LegacyMigrator {
             }
         } catch {
             // Retried on the next remote change or launch.
+            Self.logger.error("Merging the old store failed: \(error.localizedDescription, privacy: .public)")
         }
     }
 
@@ -165,7 +172,7 @@ final class LegacyMigrator {
     /// - Parameter migratedIDs: IDs of everything merged before. Items with these IDs that no
     ///   longer exist in the new store were deleted by the user and are not brought back.
     @discardableResult
-    static func merge(from legacyContext: ModelContext, into context: ModelContext,
+    static func merge(from legacyContext: NSManagedObjectContext, into context: ModelContext,
                       migratedIDs: inout Set<UUID>) throws -> ImportSummary {
         let photos = try context.fetch(FetchDescriptor<EventPhoto>())
         let plantsWithPhoto = try context.fetch(FetchDescriptor<Plant>(predicate: #Predicate { $0.profilePhoto != nil }))
@@ -175,7 +182,9 @@ final class LegacyMigrator {
             plantIDsWithProfilePhoto: Set(plantsWithPhoto.map(\.id))
         )
         let existingPlantIDs = Set(try context.fetch(FetchDescriptor<Plant>()).map(\.id))
-        let filtered = filter(snapshot, alreadyMigrated: migratedIDs, existingPlantIDs: existingPlantIDs)
+        let retiredCodes = Set(try context.fetch(FetchDescriptor<RetiredPlantCode>()).map(\.code))
+        let filtered = filter(snapshot, alreadyMigrated: migratedIDs, existingPlantIDs: existingPlantIDs,
+                              retiredCodes: retiredCodes)
         let summary = try BackupImporter.merge(filtered, into: context, home: context.ensurePersonalHome())
         migratedIDs.formUnion(allIDs(in: snapshot))
         return summary
@@ -184,16 +193,17 @@ final class LegacyMigrator {
     /// Removes everything that was migrated before, except plants that still exist locally
     /// (kept so that new entries from old devices can be attached to them).
     nonisolated static func filter(_ snapshot: BackupSnapshot, alreadyMigrated: Set<UUID>,
-                                   existingPlantIDs: Set<UUID>) -> BackupSnapshot {
+                                   existingPlantIDs: Set<UUID>, retiredCodes: Set<String> = []) -> BackupSnapshot {
         var result = snapshot
         result.backup.plants = snapshot.backup.plants.compactMap { plant in
             // Neither code nor name: an incomplete record of the old sync, not a real plant.
             if plant.code.isEmpty && plant.name.isEmpty && plant.events.isEmpty && plant.infestations.isEmpty {
-                Logger(subsystem: "com.konradweiss.Blattify", category: "Migration")
-                    .error("Ignored blank plant \(plant.id.uuidString, privacy: .public) from the old store")
+                logger.error("Ignored blank plant \(plant.id.uuidString, privacy: .public) from the old store")
                 return nil
             }
-            if alreadyMigrated.contains(plant.id) && !existingPlantIDs.contains(plant.id) {
+            if !existingPlantIDs.contains(plant.id)
+                && (alreadyMigrated.contains(plant.id) || retiredCodes.contains(plant.code)) {
+                // Deleted in the new app, here or (its code is retired) on another device.
                 return nil
             }
             var plant = plant
@@ -222,6 +232,41 @@ final class LegacyMigrator {
             return plant
         }
         return result
+    }
+
+    /// Removes migrated plants that turned out to be deleted on another device.
+    ///
+    /// Migrated plants are shown before the first iCloud fetch. If that fetch brings the retired code
+    /// of a plant but not the plant itself, it was deleted elsewhere. Only untouched copies that were
+    /// never uploaded are removed, so nothing the user did on this device is lost.
+    static func removePlantsDeletedElsewhere(in context: ModelContext, migratedIDs: Set<UUID>) throws {
+        let retiredCodes = Set(try context.fetch(FetchDescriptor<RetiredPlantCode>()).map(\.code))
+        let store = SyncStore(context: context)
+        for plant in try context.fetch(FetchDescriptor<Plant>())
+        where migratedIDs.contains(plant.id) && retiredCodes.contains(plant.code)
+            && store.knownZones(of: SyncRecordType.plant.recordName(for: plant.id)).isEmpty
+            && (plant.events ?? []).allSatisfy({ migratedIDs.contains($0.id) })
+            && (plant.infestations ?? []).allSatisfy({ migratedIDs.contains($0.id) }) {
+            for child in plant.children ?? [] {
+                child.parent = nil
+            }
+            context.delete(plant)
+        }
+        if context.hasChanges {
+            try context.save()
+        }
+    }
+
+    /// Called after the first complete iCloud fetch, before anything is uploaded.
+    func reconcileWithFirstFetch() {
+        guard state == .active else { return }
+        let context = ModelContext(container)
+        context.author = Persistence.syncAuthor
+        do {
+            try Self.removePlantsDeletedElsewhere(in: context, migratedIDs: loadMigratedIDs())
+        } catch {
+            Self.logger.error("Comparing migrated plants with iCloud failed: \(error.localizedDescription, privacy: .public)")
+        }
     }
 
     nonisolated static func allIDs(in snapshot: BackupSnapshot) -> Set<UUID> {
@@ -256,7 +301,7 @@ final class LegacyMigrator {
         observer?.cancel()
         observer = nil
         pendingMerge?.cancel()
-        legacyContainer = nil
+        legacyStore = nil
         // The files may still be in use by Core Data until the process ends.
         defaults.set(true, forKey: Keys.filesPendingDeletion)
         setState(.cleanedUp)

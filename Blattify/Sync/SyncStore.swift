@@ -250,6 +250,8 @@ struct SyncStore {
         case .plant:
             guard let id = parsed.id else { return }
             let existing = plant(id)
+            // E.g. just migrated from the old store, while another device already uploaded it.
+            let wasNeverSynced = existing != nil && knownZones(of: record.recordID.recordName).isEmpty
             let plant = existing ?? insert(Plant(id: id, code: "", name: ""))
             if existing == nil || shouldApply(plant.modifiedAt) {
                 RecordMapper.apply(record, to: plant)
@@ -261,6 +263,9 @@ struct SyncStore {
                 } clear: {
                     plant.parent = nil
                 }
+            } else if wasNeverSynced {
+                // Local edits stay, but the server knows which home the plant lives in.
+                plant.home = home(for: zone) ?? makeHome(for: zone)
             }
 
         case .event:

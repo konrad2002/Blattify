@@ -54,21 +54,9 @@ enum Persistence {
         return container
     }
 
-    /// The store of app versions up to 1.x, at SwiftData's default location, still mirrored by
-    /// SwiftData's CloudKit sync so changes from not yet updated devices keep arriving.
-    /// The app only reads from it.
+    /// The store of app versions up to 1.x, at SwiftData's default location. Only opened through
+    /// `LegacyStore`.
     nonisolated static var legacyStoreURL: URL {
         URL.applicationSupportDirectory.appending(path: "default.store")
-    }
-
-    /// - Parameter inMemory: In-memory without CloudKit (tests).
-    static func makeLegacyContainer(inMemory: Bool = false) throws -> ModelContainer {
-        let schema = Schema(versionedSchema: BlattifySchemaV1.self)
-        let configuration = if inMemory {
-            ModelConfiguration("Legacy", schema: schema, isStoredInMemoryOnly: true, cloudKitDatabase: .none)
-        } else {
-            ModelConfiguration(schema: schema, url: legacyStoreURL, cloudKitDatabase: .private(cloudKitContainerIdentifier))
-        }
-        return try ModelContainer(for: schema, migrationPlan: LegacyMigrationPlan.self, configurations: configuration)
     }
 }
