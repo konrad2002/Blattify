@@ -36,6 +36,14 @@ struct NewPlantRequest: Identifiable {
     var home: Home?
 }
 
+/// A backup that was read, but has plants without a home while the selected home can't be edited.
+/// The user chooses a home before anything is imported.
+struct ImportHomeRequest: Identifiable {
+    let id = UUID()
+    let snapshot: BackupSnapshot
+    let unavailableHome: Home
+}
+
 /// Owns navigation and app-wide presentations so plants can be opened from anywhere
 /// (code entry, scanner, deep links) and the QR label can follow plant creation.
 @Observable
@@ -52,6 +60,8 @@ final class AppRouter {
     var importCandidate: URL?
     var isImporting = false
     var importSummary: ImportSummary?
+    /// Asks for the home of an imported backup's plants.
+    var importHomeRequest: ImportHomeRequest?
 
     /// The home shown in the plant list (persisted).
     var selectedHomeID: UUID? {
@@ -72,6 +82,8 @@ final class AppRouter {
 
     /// Plant created in the form; its QR label opens once the form sheet is dismissed.
     private var createdPlant: Plant?
+    /// Result of an import after choosing a home; shown once the home sheet is dismissed.
+    private var finishedImport: Result<ImportSummary, any Error>?
     /// Code recognized by the scanner; handled once the scanner is dismissed.
     private var scannedCode: PlantCode?
     @ObservationIgnored private let defaults: UserDefaults
@@ -140,6 +152,8 @@ final class AppRouter {
 
     /// Imports a backup: copies it out of the (possibly security-scoped) location, reads it in the
     /// background and merges it on the main actor. Shows a summary or an error afterwards.
+    /// Plants without a home in the backup go into the selected home; if it can't be edited, the user
+    /// is asked for another one first.
     func importBackup(from url: URL, into modelContext: ModelContext) async {
         isImporting = true
         defer { isImporting = false }
@@ -162,10 +176,32 @@ final class AppRouter {
         do {
             let snapshot = try await BackupImporter.readArchive(at: copy)
             let home = selectedHome.flatMap { $0.canEdit() ? $0 : nil }
+            if home == nil, let selectedHome, try BackupImporter.needsHome(snapshot, in: modelContext) {
+                importHomeRequest = ImportHomeRequest(snapshot: snapshot, unavailableHome: selectedHome)
+                return
+            }
             importSummary = try BackupImporter.merge(snapshot, into: modelContext, home: home)
         } catch {
             errorMessage = error.localizedDescription
         }
+    }
+
+    /// Imports the waiting backup into `home`. If the home can't be edited anymore, the request stays
+    /// open so the user can choose another one.
+    func importWaitingBackup(into home: Home, in modelContext: ModelContext) {
+        guard let request = importHomeRequest, home.canEdit() else { return }
+        finishedImport = Result { try BackupImporter.merge(request.snapshot, into: modelContext, home: home) }
+        importHomeRequest = nil
+    }
+
+    /// Called when the home sheet is gone; presenting the summary earlier would be ignored.
+    func importHomeSheetDismissed() {
+        switch finishedImport {
+        case .success(let summary): importSummary = summary
+        case .failure(let error): errorMessage = error.localizedDescription
+        case nil: break
+        }
+        finishedImport = nil
     }
 
     /// Removes screens showing `plant` (before it is deleted).

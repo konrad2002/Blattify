@@ -95,7 +95,8 @@ enum BackupImporter {
     /// 4. Parent relations are resolved after all plants (only where the local plant has no parent).
     /// 5. A new plant whose code is already used (or retired) gets a newly generated code.
     /// - Parameter home: Home for new plants without a home in the backup (version 1) and for
-    ///   retired codes; defaults to the personal home.
+    ///   retired codes; defaults to the personal home. Check `needsHome(_:in:)` first if the user's
+    ///   selected home can't be edited.
     static func merge(_ snapshot: BackupSnapshot, into context: ModelContext, home: Home? = nil) throws -> ImportSummary {
         try validate(snapshot.backup)
         var summary = ImportSummary()
@@ -104,7 +105,6 @@ enum BackupImporter {
 
         let localPlants = try context.fetch(FetchDescriptor<Plant>())
         let localByID = Dictionary(localPlants.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        let localByCode = Dictionary(localPlants.map { ($0.code, $0) }, uniquingKeysWith: { first, _ in first })
         var usedCodes = try context.usedPlantCodes()
         var events = Dictionary(try context.fetch(FetchDescriptor<PlantEvent>()).map { ($0.id, $0) },
                                 uniquingKeysWith: { first, _ in first })
@@ -113,21 +113,9 @@ enum BackupImporter {
         var photoIDs = Set(try context.fetch(FetchDescriptor<EventPhoto>()).map(\.id))
 
         // 1. Resolve every imported plant to a local plant (matched or new).
-        var resolved: [UUID: Plant] = [:]
-        var matchedLocalIDs = Set<UUID>()
+        var resolved = matches(for: snapshot.backup.plants, among: localPlants)
         var newPlantIDs = Set<UUID>()
-        for dto in snapshot.backup.plants {
-            if let local = localByID[dto.id] {
-                resolved[dto.id] = local
-                matchedLocalIDs.insert(local.id)
-            }
-        }
         for dto in snapshot.backup.plants where resolved[dto.id] == nil {
-            if let local = localByCode[dto.code], !matchedLocalIDs.contains(local.id) {
-                resolved[dto.id] = local
-                matchedLocalIDs.insert(local.id)
-                continue
-            }
             var code = dto.code
             if PlantCode.normalize(code) != code || usedCodes.contains(code) {
                 code = try PlantCode.generate(excluding: usedCodes).rawValue
@@ -216,6 +204,39 @@ enum BackupImporter {
 
         try context.save()
         return summary
+    }
+
+    /// Whether the backup contains new plants whose home it doesn't tell, so they need one from the user.
+    static func needsHome(_ snapshot: BackupSnapshot, in context: ModelContext) throws -> Bool {
+        let plants = snapshot.backup.plants
+        let matched = matches(for: plants, among: try context.fetch(FetchDescriptor<Plant>()))
+        let editableHomes = try context.fetch(FetchDescriptor<Home>()).filter { $0.canEdit() }
+        let knownHomes = Set(editableHomes.map(\.id)).union((snapshot.backup.homes ?? []).map(\.id))
+        return plants.contains { dto in
+            matched[dto.id] == nil && !(dto.homeID.map(knownHomes.contains) ?? false)
+        }
+    }
+
+    /// Local plants for the imported ones (by imported `id`): matched by `id` first, then by `code`.
+    /// Each local plant matches at most one imported plant.
+    private static func matches(for imported: [PlantDTO], among localPlants: [Plant]) -> [UUID: Plant] {
+        let localByID = Dictionary(localPlants.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let localByCode = Dictionary(localPlants.map { ($0.code, $0) }, uniquingKeysWith: { first, _ in first })
+        var matches: [UUID: Plant] = [:]
+        var matchedLocalIDs = Set<UUID>()
+        for dto in imported {
+            if let local = localByID[dto.id] {
+                matches[dto.id] = local
+                matchedLocalIDs.insert(local.id)
+            }
+        }
+        for dto in imported where matches[dto.id] == nil {
+            if let local = localByCode[dto.code], !matchedLocalIDs.contains(local.id) {
+                matches[dto.id] = local
+                matchedLocalIDs.insert(local.id)
+            }
+        }
+        return matches
     }
 
     /// Maps a backup's home to a local one: the same home if it exists here and can be edited,

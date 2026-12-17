@@ -384,7 +384,7 @@ Guest side: show "Access until 24 Dec" in `HomesView` and the title menu. After 
   - DTOs get `homes` (id, name, kind) and `homeID` per plant
   - export offers "This home" / "All my homes"
   - import puts plants into their original home if it exists locally and is writable, otherwise into a new own home with the backup's home name
-  - v1 backups import into the selected home
+  - v1 backups import into the selected home; if it can't be edited, the user chooses another home first
   - Update `BackupRoundTripTests` and `ImportMergeTests`, and add v1 → v2 import tests.
 - "Who logged it": in shared homes, history rows and day details show "by Anna", from `PlantEvent.createdByName`. Fill it from `CKRecord.creatorUserRecordID` mapped through the share participants' `nameComponents`; use "you" for own events.
 - Localization of all new strings (translation-coordinator skill). Glossary additions:

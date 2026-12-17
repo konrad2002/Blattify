@@ -48,6 +48,19 @@ enum HomeRules {
         return homes.first { $0.isPersonal && $0.isOwnedByMe }
     }
 
+    /// Homes the user can add plants to, sorted for pickers: own homes first, the personal one on top.
+    static func homesForNewPlants(_ homes: [Home], now: Date = .now) -> [Home] {
+        sortedForPicker(homes).filter { $0.canEdit(now: now) }
+    }
+
+    static func sortedForPicker(_ homes: [Home]) -> [Home] {
+        homes.sorted { lhs, rhs in
+            if lhs.isOwnedByMe != rhs.isOwnedByMe { return lhs.isOwnedByMe }
+            if lhs.isPersonal != rhs.isPersonal { return lhs.isPersonal }
+            return lhs.displayName.localizedStandardCompare(rhs.displayName) == .orderedAscending
+        }
+    }
+
     /// Text for a watering reminder; the home name is added when reminders come from several homes.
     static func reminderName(plantName: String, homeName: String?, includeHome: Bool) -> String {
         guard includeHome, let homeName, !homeName.isEmpty else { return plantName }

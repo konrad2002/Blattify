@@ -197,15 +197,10 @@ struct PlantFormView: View {
 
     /// For a new plant: all editable homes. For an existing plant: its home plus the homes it can move to.
     private var homeChoices: [Home] {
-        let sorted = homes.sorted { lhs, rhs in
-            if lhs.isOwnedByMe != rhs.isOwnedByMe { return lhs.isOwnedByMe }
-            if lhs.isPersonal != rhs.isPersonal { return lhs.isPersonal }
-            return lhs.displayName.localizedStandardCompare(rhs.displayName) == .orderedAscending
-        }
         if let plant {
-            return HomeRules.moveTargets(for: plant.home, among: sorted)
+            return HomeRules.moveTargets(for: plant.home, among: HomeRules.sortedForPicker(homes))
         }
-        return sorted.filter { $0.canEdit() }
+        return HomeRules.homesForNewPlants(homes)
     }
 
     private var acquiredSection: some View {

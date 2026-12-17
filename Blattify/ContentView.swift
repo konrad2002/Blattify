@@ -79,6 +79,11 @@ struct ContentView: View {
         } message: { url in
             Text("Plants, entries and photos from “\(url.lastPathComponent)” are added. Your existing data is kept.")
         }
+        .sheet(item: $router.importHomeRequest, onDismiss: router.importHomeSheetDismissed) { request in
+            ImportHomeSheet(unavailableHome: request.unavailableHome) { home in
+                router.importWaitingBackup(into: home, in: modelContext)
+            }
+        }
         .sheet(item: $router.importSummary) { summary in
             ImportSummaryView(summary: summary)
         }

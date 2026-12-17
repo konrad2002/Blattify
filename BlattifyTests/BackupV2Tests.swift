@@ -116,4 +116,99 @@ struct BackupV2Tests {
         let copies = try context.fetch(FetchDescriptor<Home>()).filter { $0.name == "Anna's Flat" && $0.isOwnedByMe }
         #expect(copies.first?.plants?.count == 1)
     }
+
+    // MARK: - Backups without homes while a view-only home is selected
+
+    private func makeViewOnlyHome(in context: ModelContext) throws -> Home {
+        let flat = Home(name: "Anna's Flat")
+        flat.ownerName = "_anna"
+        flat.role = .viewer
+        context.insert(flat)
+        try context.save()
+        return flat
+    }
+
+    private func oldBackup(_ plants: [PlantDTO]) -> BackupSnapshot {
+        BackupSnapshot(backup: BackupDTO(formatVersion: 1, exportedAt: .now, appVersion: "1.0", plants: plants), files: [:])
+    }
+
+    private func makeRouter(selecting home: Home) throws -> AppRouter {
+        let router = AppRouter(defaults: try #require(UserDefaults(suiteName: "BackupV2Tests")))
+        router.selectedHome = home
+        return router
+    }
+
+    /// Writes the backup to a file and imports it like the user does.
+    private func importFile(_ backup: BackupSnapshot, with router: AppRouter) async throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: "BackupV2Tests-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = try await BackupExporter.writeArchive(backup, to: directory)
+        await router.importBackup(from: file, into: target.mainContext)
+    }
+
+    @Test func oldBackupAsksForAHomeIfTheSelectedOneIsViewOnly() async throws {
+        let context = target.mainContext
+        let personal = try context.ensurePersonalHome()
+        let office = try context.createHome(named: "Office")
+        let flat = try makeViewOnlyHome(in: context)
+        let router = try makeRouter(selecting: flat)
+
+        try await importFile(oldBackup([plantDTO(code: "AB-23")]), with: router)
+        #expect(router.errorMessage == nil)
+        #expect(router.importHomeRequest?.unavailableHome == flat)
+        #expect(router.importSummary == nil)
+        #expect(try context.fetchCount(FetchDescriptor<Plant>()) == 0)
+
+        // A home that can't be edited is refused and the question stays open.
+        router.importWaitingBackup(into: flat, in: context)
+        #expect(router.importHomeRequest != nil)
+        #expect(try context.fetchCount(FetchDescriptor<Plant>()) == 0)
+
+        router.importWaitingBackup(into: office, in: context)
+        #expect(router.importHomeRequest == nil)
+        router.importHomeSheetDismissed()
+        #expect(router.importSummary?.plantsAdded == 1)
+        #expect(office.plants?.map(\.code) == ["AB-23"])
+        #expect(personal.plants?.isEmpty ?? true)
+    }
+
+    @Test func closingTheHomeQuestionImportsNothing() async throws {
+        let context = target.mainContext
+        let router = try makeRouter(selecting: try makeViewOnlyHome(in: context))
+        try await importFile(oldBackup([plantDTO(code: "AB-23")]), with: router)
+        router.importHomeRequest = nil
+        router.importHomeSheetDismissed()
+        #expect(router.importSummary == nil)
+        #expect(try context.fetchCount(FetchDescriptor<Plant>()) == 0)
+    }
+
+    @Test func oldBackupGoesIntoTheSelectedHomeWithoutAQuestion() async throws {
+        let office = try target.mainContext.createHome(named: "Office")
+        let router = try makeRouter(selecting: office)
+        try await importFile(oldBackup([plantDTO(code: "AB-23")]), with: router)
+        #expect(router.importHomeRequest == nil)
+        #expect(router.importSummary?.plantsAdded == 1)
+        #expect(office.plants?.map(\.code) == ["AB-23"])
+    }
+
+    @Test func onlyNewPlantsWithoutAHomeNeedOne() throws {
+        let context = target.mainContext
+        let personal = try context.ensurePersonalHome()
+        let known = Plant(code: "AB-23", name: "Monty", home: personal)
+        context.insert(known)
+        let flat = try makeViewOnlyHome(in: context)
+
+        // Already here, matched by code.
+        #expect(try !BackupImporter.needsHome(oldBackup([plantDTO(code: "AB-23")]), in: context))
+        // Only one imported plant can match it.
+        #expect(try BackupImporter.needsHome(oldBackup([plantDTO(code: "AB-23"), plantDTO(code: "AB-23")]), in: context))
+        // The plant's home is here and editable, or only known by its id and view-only.
+        #expect(try !BackupImporter.needsHome(oldBackup([plantDTO(code: "CD-45", homeID: personal.id)]), in: context))
+        #expect(try BackupImporter.needsHome(oldBackup([plantDTO(code: "CD-45", homeID: flat.id)]), in: context))
+        // The backup describes the home, so it can be created.
+        var described = oldBackup([plantDTO(code: "CD-45", homeID: flat.id)])
+        described.backup.homes = [HomeDTO(id: flat.id, name: flat.name, kind: HomeKind.custom.rawValue)]
+        #expect(try !BackupImporter.needsHome(described, in: context))
+    }
 }
