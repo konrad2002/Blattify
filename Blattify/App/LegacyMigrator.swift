@@ -2,6 +2,7 @@ import CloudKit
 import CoreData
 import Foundation
 import SwiftData
+import os
 
 /// Moves the data of app versions up to 1.x (SwiftData store mirrored by SwiftData's CloudKit sync)
 /// into the personal home of the new store.
@@ -186,6 +187,12 @@ final class LegacyMigrator {
                                    existingPlantIDs: Set<UUID>) -> BackupSnapshot {
         var result = snapshot
         result.backup.plants = snapshot.backup.plants.compactMap { plant in
+            // Neither code nor name: an incomplete record of the old sync, not a real plant.
+            if plant.code.isEmpty && plant.name.isEmpty && plant.events.isEmpty && plant.infestations.isEmpty {
+                Logger(subsystem: "com.konradweiss.Blattify", category: "Migration")
+                    .error("Ignored blank plant \(plant.id.uuidString, privacy: .public) from the old store")
+                return nil
+            }
             if alreadyMigrated.contains(plant.id) && !existingPlantIDs.contains(plant.id) {
                 return nil
             }

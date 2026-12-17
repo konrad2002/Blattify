@@ -1,6 +1,7 @@
 import CloudKit
 import Foundation
 import SwiftData
+import os
 
 /// A record ready for upload.
 struct OutgoingRecord {
@@ -17,6 +18,7 @@ struct SyncStore {
     let context: ModelContext
     /// The user's own record name, to tell their entries apart from other members' entries.
     var currentUserRecordName: String? = nil
+    private static let logger = Logger(subsystem: "com.konradweiss.Blattify", category: "Sync")
 
     // MARK: - Lookups
 
@@ -35,8 +37,24 @@ struct SyncStore {
     func photo(_ id: UUID) -> EventPhoto? { first(FetchDescriptor<EventPhoto>(predicate: #Predicate { $0.id == id })) }
     func retiredCode(_ id: UUID) -> RetiredPlantCode? { first(FetchDescriptor<RetiredPlantCode>(predicate: #Predicate { $0.id == id })) }
 
-    func meta(_ recordName: String) -> SyncRecordMeta? {
-        first(FetchDescriptor<SyncRecordMeta>(predicate: #Predicate { $0.recordName == recordName }))
+    /// Sync state of one record. Always looked up with its zone: a moved plant has the same record
+    /// name in its old and new home, and the home record has the same name in every zone.
+    func meta(_ recordID: CKRecord.ID) -> SyncRecordMeta? {
+        let recordName = recordID.recordName
+        let zoneName = recordID.zoneID.zoneName
+        let ownerName = recordID.zoneID.ownerName
+        return first(FetchDescriptor<SyncRecordMeta>(predicate: #Predicate {
+            $0.recordName == recordName && $0.zoneName == zoneName && $0.ownerName == ownerName
+        }))
+    }
+
+    /// All zones known to hold a copy of this record (more than one while a move is in progress).
+    func knownZones(of recordName: String) -> [ZoneRef] {
+        let descriptor = FetchDescriptor<SyncRecordMeta>(
+            predicate: #Predicate { $0.recordName == recordName },
+            sortBy: [SortDescriptor(\.zoneName), SortDescriptor(\.ownerName)]
+        )
+        return ((try? context.fetch(descriptor)) ?? []).map { ZoneRef(zoneName: $0.zoneName, ownerName: $0.ownerName) }
     }
 
     private func first<T>(_ descriptor: FetchDescriptor<T>) -> T? {
@@ -59,6 +77,16 @@ struct SyncStore {
         }
     }
 
+    /// `true` if the model was deleted or lives in another zone, so a record in this zone is a
+    /// leftover (e.g. the plant was moved again while its upload was running).
+    func isMisplaced(_ recordID: CKRecord.ID) -> Bool {
+        guard let (type, id) = SyncRecordType.parse(recordID.recordName), let id else { return false }
+        let recordZone = ZoneRef(recordID.zoneID)
+        guard modifiedAt(of: type, id: id, zone: recordZone) != nil else { return true }
+        // Without a zone the model still waits for its parent.
+        return zone(of: type, id: id).map { $0 != recordZone } ?? false
+    }
+
     /// The model's `modifiedAt`, used for conflict resolution.
     func modifiedAt(of type: SyncRecordType, id: UUID?, zone: ZoneRef) -> Date? {
         switch type {
@@ -79,7 +107,7 @@ struct SyncStore {
     func makeRecord(for recordID: CKRecord.ID) -> OutgoingRecord? {
         guard let (type, id) = SyncRecordType.parse(recordID.recordName) else { return nil }
         let zone = ZoneRef(recordID.zoneID)
-        let meta = meta(recordID.recordName)
+        let meta = meta(recordID)
         let record = RecordMapper.makeRecord(type: type, recordID: recordID, systemFields: meta?.systemFields)
         var includesPhoto = false
 
@@ -131,13 +159,11 @@ struct SyncStore {
     func storeMeta(for record: CKRecord, fingerprint: String? = nil) {
         let name = record.recordID.recordName
         let zone = ZoneRef(record.recordID.zoneID)
-        let meta = meta(name) ?? {
+        let meta = meta(record.recordID) ?? {
             let meta = SyncRecordMeta(recordName: name, zoneName: zone.zoneName, ownerName: zone.ownerName)
             context.insert(meta)
             return meta
         }()
-        meta.zoneName = zone.zoneName
-        meta.ownerName = zone.ownerName
         meta.systemFields = RecordMapper.systemFields(of: record)
         meta.contentHash = RecordMapper.contentHash(of: record)
         if let fingerprint {
@@ -145,8 +171,8 @@ struct SyncStore {
         }
     }
 
-    func deleteMeta(_ recordName: String) {
-        if let meta = meta(recordName) {
+    func deleteMeta(_ recordID: CKRecord.ID) {
+        if let meta = meta(recordID) {
             context.delete(meta)
         }
     }
@@ -154,7 +180,9 @@ struct SyncStore {
     // MARK: - Incoming
 
     /// Applies fetched records (parents first) and deletions. Newer local versions are kept.
-    func apply(records: [CKRecord], deletions: [CKRecord.ID]) {
+    /// - Returns: Records that must be uploaded because local content followed a move (see `delete`).
+    @discardableResult
+    func apply(records: [CKRecord], deletions: [CKRecord.ID]) -> [CKRecord.ID] {
         let sorted = records.sorted { lhs, rhs in
             let lhsOrder = SyncRecordType(rawValue: lhs.recordType)?.applyOrder ?? .max
             let rhsOrder = SyncRecordType(rawValue: rhs.recordType)?.applyOrder ?? .max
@@ -163,16 +191,29 @@ struct SyncStore {
         for record in sorted {
             apply(record)
         }
-        for recordID in deletions {
-            delete(recordID)
-        }
+        let uploads = deletions.flatMap { delete($0) }
         resolvePendingLinks()
+        return uploads
+    }
+
+    /// Records the app could never have written: without an `id` (missing or unreadable fields), or
+    /// a plant with neither code nor name. Applying them would create blank entries.
+    private func isBlank(_ record: CKRecord, type: SyncRecordType) -> Bool {
+        let values = record.encryptedValues
+        guard RecordMapper.uuid(record, RecordMapper.Field.id) != nil else { return true }
+        guard type == .plant else { return false }
+        return (values[RecordMapper.Field.code] as? String ?? "").isEmpty
+            && (values[RecordMapper.Field.name] as? String ?? "").isEmpty
     }
 
     /// Applies one record; `force` skips the last-writer-wins check (server won a conflict).
     func apply(_ record: CKRecord, force: Bool = false) {
         guard let type = SyncRecordType(rawValue: record.recordType),
               let parsed = SyncRecordType.parse(record.recordID.recordName), parsed.type == type else { return }
+        guard !isBlank(record, type: type) else {
+            Self.logger.error("Ignored blank record \(record.recordID.recordName, privacy: .public) in zone \(record.recordID.zoneID.zoneName, privacy: .public), created \(record.creationDate?.description ?? "?", privacy: .public), changed \(record.modificationDate?.description ?? "?", privacy: .public)")
+            return
+        }
         let zone = ZoneRef(record.recordID.zoneID)
         let incoming = RecordMapper.modifiedAt(of: record)
         func shouldApply(_ local: Date?) -> Bool {
@@ -362,7 +403,7 @@ struct SyncStore {
 
     private func setPendingParent(_ parentName: String?, for record: CKRecord) {
         storeMeta(for: record)
-        meta(record.recordID.recordName)?.pendingParentID = parentName
+        meta(record.recordID)?.pendingParentID = parentName
     }
 
     /// Links children whose parent arrived in a later batch.
@@ -408,10 +449,27 @@ struct SyncStore {
         }
     }
 
-    /// Deletes the local model of a record deleted on the server.
-    func delete(_ recordID: CKRecord.ID) {
-        defer { deleteMeta(recordID.recordName) }
-        guard let (type, id) = SyncRecordType.parse(recordID.recordName), let id else { return }
+    /// Handles a record that was deleted on the server. A move is a save in the new zone and a
+    /// deletion in the old one, so the model is only deleted if this was its last known copy.
+    /// - Returns: Records to upload if a plant with newer local changes followed the move.
+    @discardableResult
+    func delete(_ recordID: CKRecord.ID) -> [CKRecord.ID] {
+        defer { deleteMeta(recordID) }
+        guard let (type, id) = SyncRecordType.parse(recordID.recordName), let id else { return [] }
+        let deletedZone = ZoneRef(recordID.zoneID)
+        if let current = zone(of: type, id: id), current != deletedZone {
+            return []
+        }
+        switch type {
+        case .plant, .event, .infestation, .photo:
+            if let remaining = knownZones(of: recordID.recordName).first(where: { $0 != deletedZone }) {
+                // Entries and photos belong to the zone of their plant and follow it.
+                return type == .plant ? followMove(plantID: id, to: remaining) : []
+            }
+        case .home, .homeAccess, .retiredCode:
+            break
+        }
+
         switch type {
         case .home:
             break
@@ -433,6 +491,26 @@ struct SyncStore {
         case .retiredCode:
             retiredCode(id).map(context.delete)
         }
+        return []
+    }
+
+    /// Puts a plant whose record is gone from its current zone into the zone that still has a copy.
+    /// - Returns: The plant's records in that zone, so newer local content is uploaded there.
+    func followMove(plantID: UUID, to zone: ZoneRef) -> [CKRecord.ID] {
+        guard let plant = plant(plantID) else { return [] }
+        let home = home(for: zone) ?? makeHome(for: zone)
+        plant.home = home
+        guard home.canEdit() else { return [] }
+        var names = [SyncRecordType.plant.recordName(for: plant.id)]
+        for event in plant.events ?? [] {
+            names.append(SyncRecordType.event.recordName(for: event.id))
+            names += (event.photos ?? []).map { SyncRecordType.photo.recordName(for: $0.id) }
+        }
+        for infestation in plant.infestations ?? [] {
+            names.append(SyncRecordType.infestation.recordName(for: infestation.id))
+            names += (infestation.photos ?? []).map { SyncRecordType.photo.recordName(for: $0.id) }
+        }
+        return names.map(zone.recordID)
     }
 
     /// Removes a home and everything in it (the zone was deleted or access ended).

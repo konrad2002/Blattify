@@ -12,8 +12,8 @@ nonisolated struct LocalChange: Hashable, Sendable {
     let kind: Kind
     /// Zone the model belongs to now (`nil` for deletions or orphans).
     var currentZone: ZoneRef?
-    /// Zone of the last uploaded version, from `SyncRecordMeta` (`nil` if never uploaded).
-    var previousZone: ZoneRef?
+    /// Zones that hold an uploaded version, from `SyncRecordMeta` (empty if never uploaded).
+    var previousZones: [ZoneRef] = []
 }
 
 /// An operation for one of the sync engines.
@@ -35,10 +35,8 @@ nonisolated enum ChangeTranslator {
     /// - Parameter canWrite: Whether the user may change data in a zone (view-only guests may not).
     static func operations(for changes: [LocalChange], canWrite: (ZoneRef) -> Bool) -> [SyncOperation] {
         // Records in deleted zones disappear with the zone.
-        let deletedZones = Set(changes.compactMap { change -> ZoneRef? in
-            guard change.type == .home, change.kind == .delete, let zone = change.previousZone, zone.isOwn else { return nil }
-            return zone
-        })
+        let deletedZones = Set(changes.filter { $0.type == .home && $0.kind == .delete }
+            .flatMap(\.previousZones).filter(\.isOwn))
 
         var operations: [SyncOperation] = []
         var seen = Set<SyncOperation>()
@@ -58,22 +56,23 @@ nonisolated enum ChangeTranslator {
                 add(.saveRecord(zone, recordName: recordName))
 
             case (.home, .delete):
-                if let zone = change.previousZone, zone.isOwn {
+                for zone in change.previousZones where zone.isOwn {
                     add(.deleteZone(zone))
                 }
 
             case (_, .upsert):
                 guard let zone = change.currentZone, canWrite(zone), !deletedZones.contains(zone) else { continue }
-                if let previous = change.previousZone, previous != zone, canWrite(previous),
-                   !deletedZones.contains(previous) {
+                for previous in change.previousZones
+                where previous != zone && canWrite(previous) && !deletedZones.contains(previous) {
                     // Moved to another home: remove it from the old zone.
                     add(.deleteRecord(previous, recordName: recordName))
                 }
                 add(.saveRecord(zone, recordName: recordName))
 
             case (_, .delete):
-                guard let zone = change.previousZone, canWrite(zone), !deletedZones.contains(zone) else { continue }
-                add(.deleteRecord(zone, recordName: recordName))
+                for zone in change.previousZones where canWrite(zone) && !deletedZones.contains(zone) {
+                    add(.deleteRecord(zone, recordName: recordName))
+                }
             }
         }
         return operations

@@ -43,6 +43,7 @@ final class SyncCoordinator {
         static let historyToken = "sync.historyToken"
         static let initialUploadDone = "sync.initialUploadDone"
         static let lastFetchDate = "sync.lastFetchDate"
+        static let movedRecordsRepaired = "sync.movedRecordsRepaired"
     }
 
     init(container: ModelContainer, defaults: UserDefaults = .standard) {
@@ -102,7 +103,16 @@ final class SyncCoordinator {
             enqueueAllLocalData()
         }
         collectLocalChanges()
+        repairMovedRecordsIfNeeded()
         updatePendingCount()
+    }
+
+    /// Earlier versions did not upload plants that were moved to another home. Queues everything
+    /// once; records the server already has are skipped when the batch is built.
+    private func repairMovedRecordsIfNeeded() {
+        guard !defaults.bool(forKey: Keys.movedRecordsRepaired) else { return }
+        enqueueAllLocalData()
+        defaults.set(true, forKey: Keys.movedRecordsRepaired)
     }
 
     private func makeEngine(database: CKDatabase, state: CKSyncEngine.State.Serialization?) -> CKSyncEngine {
@@ -245,8 +255,11 @@ final class SyncCoordinator {
             case .deleteZone(let zone):
                 engine.state.add(pendingDatabaseChanges: [.deleteZone(zone.zoneID)])
             case .saveRecord(let zone, let recordName):
+                // The latest change wins, e.g. a plant moved away and back before anything was sent.
+                engine.state.remove(pendingRecordZoneChanges: [.deleteRecord(zone.recordID(recordName))])
                 engine.state.add(pendingRecordZoneChanges: [.saveRecord(zone.recordID(recordName))])
             case .deleteRecord(let zone, let recordName):
+                engine.state.remove(pendingRecordZoneChanges: [.saveRecord(zone.recordID(recordName))])
                 engine.state.add(pendingRecordZoneChanges: [.deleteRecord(zone.recordID(recordName))])
             }
         }
@@ -333,7 +346,7 @@ final class SyncCoordinator {
             let store = SyncStore(context: context, currentUserRecordName: currentUserRecordName)
             let records = changes.modifications.map(\.record)
             let shares = records.compactMap { $0 as? CKShare }
-            store.apply(
+            let uploads = store.apply(
                 records: records.filter { !($0 is CKShare) },
                 deletions: changes.deletions.filter { $0.recordType != CKRecord.SystemType.share }.map(\.recordID)
             )
@@ -350,6 +363,7 @@ final class SyncCoordinator {
             }
             save(context)
             appliedChangesCount += 1
+            enqueue(uploads.map { .saveRecord(ZoneRef($0.zoneID), recordName: $0.recordName) })
 
         case .sentRecordZoneChanges(let sent):
             handleSentRecordChanges(sent, scope: scope)
@@ -433,12 +447,17 @@ final class SyncCoordinator {
         let store = SyncStore(context: context)
         var retry: [CKSyncEngine.PendingRecordZoneChange] = []
         var zonesToCreate: [CKRecordZone.ID] = []
+        var followUps: [SyncOperation] = []
 
         for record in sent.savedRecords {
             store.storeMeta(for: record, fingerprint: sentFingerprints.removeValue(forKey: record.recordID))
+            if store.isMisplaced(record.recordID) {
+                // Moved again or deleted while the upload was running.
+                followUps.append(.deleteRecord(ZoneRef(record.recordID.zoneID), recordName: record.recordID.recordName))
+            }
         }
         for recordID in sent.deletedRecordIDs {
-            store.deleteMeta(recordID.recordName)
+            followUps += confirmDeletion(recordID, store: store)
         }
         for failure in sent.failedRecordSaves {
             let recordID = failure.record.recordID
@@ -460,7 +479,7 @@ final class SyncCoordinator {
                 retry.append(.saveRecord(recordID))
             case .unknownItem:
                 // The record was deleted on the server; save it as a new record.
-                if let meta = store.meta(recordID.recordName) {
+                if let meta = store.meta(recordID) {
                     meta.systemFields = nil
                     meta.assetFingerprint = nil
                 }
@@ -475,7 +494,7 @@ final class SyncCoordinator {
             }
         }
         for (recordID, error) in sent.failedRecordDeletes where error.code == .unknownItem || error.code == .zoneNotFound {
-            store.deleteMeta(recordID.recordName)
+            followUps += confirmDeletion(recordID, store: store)
         }
         save(context)
         appliedChangesCount += 1
@@ -496,7 +515,22 @@ final class SyncCoordinator {
         if !retry.isEmpty {
             engine.state.add(pendingRecordZoneChanges: retry)
         }
+        enqueue(followUps)
         updatePendingCount()
+    }
+
+    /// Forgets a record that is gone from the server. If its model is (again) in that zone, because
+    /// another device's edit or a move back arrived in between, the content is uploaded again.
+    private func confirmDeletion(_ recordID: CKRecord.ID, store: SyncStore) -> [SyncOperation] {
+        defer { store.deleteMeta(recordID) }
+        guard let (type, id) = SyncRecordType.parse(recordID.recordName), let id,
+              let zone = store.zone(of: type, id: id), zone == ZoneRef(recordID.zoneID),
+              store.home(for: zone)?.canEdit() == true else { return [] }
+        if type == .plant, let remaining = store.knownZones(of: recordID.recordName).first(where: { $0 != zone }) {
+            return store.followMove(plantID: id, to: remaining)
+                .map { .saveRecord(ZoneRef($0.zoneID), recordName: $0.recordName) }
+        }
+        return [.saveRecord(zone, recordName: recordID.recordName)]
     }
 
     private func handleAccountChange(_ change: CKSyncEngine.Event.AccountChange) {
@@ -549,11 +583,18 @@ final class SyncCoordinator {
         let store = SyncStore(context: makeSyncContext())
         var records: [CKRecord.ID: CKRecord] = [:]
         var obsolete: [CKSyncEngine.PendingRecordZoneChange] = []
+        var redirected: [SyncOperation] = []
         for change in changes {
             guard case .saveRecord(let recordID) = change else { continue }
             // Gone, moved elsewhere, or the server already has exactly this content.
             guard let outgoing = store.makeRecord(for: recordID), !outgoing.isUnchanged else {
                 obsolete.append(change)
+                // Moved by another device: the change belongs to the new zone now.
+                if let (type, id) = SyncRecordType.parse(recordID.recordName), let id,
+                   let current = store.zone(of: type, id: id), current != ZoneRef(recordID.zoneID),
+                   store.home(for: current)?.canEdit() == true {
+                    redirected.append(.saveRecord(current, recordName: recordID.recordName))
+                }
                 continue
             }
             records[recordID] = outgoing.record
@@ -563,6 +604,7 @@ final class SyncCoordinator {
         }
         if !obsolete.isEmpty {
             engine.state.remove(pendingRecordZoneChanges: obsolete)
+            enqueue(redirected)
             updatePendingCount()
         }
         let remaining = changes.filter { !obsolete.contains($0) }

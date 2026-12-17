@@ -127,11 +127,11 @@ struct RecordMapperTests {
         store.apply(records: [records[0]], deletions: [])
         let orphan = try #require(store.event(event.id))
         #expect(orphan.plant == nil)
-        #expect(store.meta(SyncRecordType.event.recordName(for: event.id))?.pendingParentID != nil)
+        #expect(store.meta(records[0].recordID)?.pendingParentID != nil)
 
         store.apply(records: [records[1]], deletions: [])
         #expect(orphan.plant?.id == plant.id)
-        #expect(store.meta(SyncRecordType.event.recordName(for: event.id))?.pendingParentID == nil)
+        #expect(store.meta(records[0].recordID)?.pendingParentID == nil)
     }
 
     @Test func unknownEnumValuesArePreserved() throws {
@@ -213,7 +213,7 @@ struct RecordMapperTests {
         #expect(store.plant(plant.id) != nil)
         store.apply(records: [], deletions: [recordID])
         #expect(store.plant(plant.id) == nil)
-        #expect(store.meta(recordID.recordName) == nil)
+        #expect(store.meta(recordID) == nil)
     }
 
     @Test func unchangedPhotoIsNotUploadedAgain() throws {
@@ -288,7 +288,7 @@ struct ChangeTranslatorTests {
     @Test func deleteUsesZoneOfLastUpload() {
         let id = UUID()
         let operations = ChangeTranslator.operations(
-            for: [LocalChange(type: .event, id: id, kind: .delete, previousZone: office)],
+            for: [LocalChange(type: .event, id: id, kind: .delete, previousZones: [office])],
             canWrite: allowAll
         )
         #expect(operations == [.deleteRecord(office, recordName: SyncRecordType.event.recordName(for: id))])
@@ -306,7 +306,7 @@ struct ChangeTranslatorTests {
         let id = UUID()
         let name = SyncRecordType.plant.recordName(for: id)
         let operations = ChangeTranslator.operations(
-            for: [LocalChange(type: .plant, id: id, kind: .upsert, currentZone: office, previousZone: own)],
+            for: [LocalChange(type: .plant, id: id, kind: .upsert, currentZone: office, previousZones: [own])],
             canWrite: allowAll
         )
         #expect(operations == [.deleteRecord(own, recordName: name), .saveRecord(office, recordName: name)])
@@ -315,8 +315,8 @@ struct ChangeTranslatorTests {
     @Test func deletedHomeDeletesOnlyTheZone() {
         let operations = ChangeTranslator.operations(
             for: [
-                LocalChange(type: .plant, id: UUID(), kind: .delete, previousZone: office),
-                LocalChange(type: .home, id: UUID(), kind: .delete, previousZone: office),
+                LocalChange(type: .plant, id: UUID(), kind: .delete, previousZones: [office]),
+                LocalChange(type: .home, id: UUID(), kind: .delete, previousZones: [office]),
             ],
             canWrite: allowAll
         )
@@ -327,7 +327,7 @@ struct ChangeTranslatorTests {
         let operations = ChangeTranslator.operations(
             for: [
                 LocalChange(type: .event, id: UUID(), kind: .upsert, currentZone: annasFlat),
-                LocalChange(type: .event, id: UUID(), kind: .delete, previousZone: annasFlat),
+                LocalChange(type: .event, id: UUID(), kind: .delete, previousZones: [annasFlat]),
             ],
             canWrite: { $0.isOwn }
         )
@@ -405,7 +405,7 @@ struct LocalChangeCollectorTests {
         context.delete(plant)
         try context.save()
         result = try collect(since: result.latest)
-        #expect(result.changes == [LocalChange(type: .plant, id: plantID, kind: .delete, previousZone: home.zoneRef)])
+        #expect(result.changes == [LocalChange(type: .plant, id: plantID, kind: .delete, previousZones: [home.zoneRef])])
     }
 
     @Test func syncAuthoredChangesAreIgnored() throws {

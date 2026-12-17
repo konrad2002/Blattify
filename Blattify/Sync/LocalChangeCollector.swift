@@ -88,7 +88,7 @@ struct LocalChangeCollector {
         guard let id else { return nil }
         return LocalChange(type: type, id: id, kind: .upsert,
                            currentZone: store.zone(of: type, id: id),
-                           previousZone: previousZone(type, id))
+                           previousZones: previousZones(type, id))
     }
 
     /// Returns the model's UUID and stamps `modifiedAt`.
@@ -108,7 +108,7 @@ struct LocalChangeCollector {
                   let zoneName = home.tombstone[\.zoneName] as? String,
                   let ownerName = home.tombstone[\.ownerName] as? String else { return nil }
             return LocalChange(type: .home, id: id, kind: .delete,
-                               previousZone: ZoneRef(zoneName: zoneName, ownerName: ownerName))
+                               previousZones: [ZoneRef(zoneName: zoneName, ownerName: ownerName)])
         }
         let pair: (SyncRecordType, UUID?)? = if let delete = delete as? DefaultHistoryDelete<HomeAccess> {
             (.homeAccess, delete.tombstone[\.id] as? UUID)
@@ -126,11 +126,11 @@ struct LocalChangeCollector {
             nil
         }
         guard let (type, id) = pair, let id else { return nil }
-        return LocalChange(type: type, id: id, kind: .delete, previousZone: previousZone(type, id))
+        return LocalChange(type: type, id: id, kind: .delete, previousZones: previousZones(type, id))
     }
 
-    private func previousZone(_ type: SyncRecordType, _ id: UUID) -> ZoneRef? {
-        store.meta(type.recordName(for: id)).map { ZoneRef(zoneName: $0.zoneName, ownerName: $0.ownerName) }
+    private func previousZones(_ type: SyncRecordType, _ id: UUID) -> [ZoneRef] {
+        store.knownZones(of: type.recordName(for: id))
     }
 
     /// Updates that only touch relationships or local-only fields don't change the record.
@@ -160,13 +160,13 @@ struct LocalChangeCollector {
     /// A plant moved to another home takes its entries and photos along to the new zone.
     private func withMovedChildren(_ change: LocalChange) -> [LocalChange] {
         guard change.type == .plant, change.kind == .upsert,
-              let previous = change.previousZone, let current = change.currentZone, previous != current,
+              let current = change.currentZone, change.previousZones.contains(where: { $0 != current }),
               let plant = store.plant(change.id) else { return [change] }
 
         var result = [change]
         func add(_ type: SyncRecordType, _ id: UUID) {
             result.append(LocalChange(type: type, id: id, kind: .upsert, currentZone: current,
-                                      previousZone: previousZone(type, id)))
+                                      previousZones: previousZones(type, id)))
         }
         for event in plant.events ?? [] {
             add(.event, event.id)
