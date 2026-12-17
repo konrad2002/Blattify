@@ -211,4 +211,73 @@ struct BackupV2Tests {
         described.backup.homes = [HomeDTO(id: flat.id, name: flat.name, kind: HomeKind.custom.rawValue)]
         #expect(try !BackupImporter.needsHome(described, in: context))
     }
+
+    // MARK: - Plants in view-only homes
+
+    @Test func plantInAViewOnlyHomeIsSkippedAndListed() throws {
+        let context = target.mainContext
+        let flat = try makeViewOnlyHome(in: context)
+        let fern = Plant(code: "FN-8H", name: "Fern", home: flat)
+        let parent = Plant(code: "CD-45", name: "Ficus", home: try context.ensurePersonalHome())
+        context.insert(fern)
+        context.insert(parent)
+        try context.save()
+
+        let photo = PhotoDTO(id: UUID(), file: "images/a.jpg", createdAt: .now)
+        var dto = plantDTO(code: "FN-8H")
+        dto.id = fern.id
+        dto.species = "Nephrolepis"
+        dto.notes = "Likes shade"
+        dto.parentID = parent.id
+        dto.events = [EventDTO(id: UUID(), date: .now, kind: EventKind.watering.rawValue, note: "", photos: [photo])]
+        dto.infestations = [InfestationDTO(id: UUID(), pestType: PestType.other.rawValue, startDate: .now, notes: "", photos: [])]
+        var backup = oldBackup([dto])
+        backup.files = [photo.file: Data([1])]
+
+        let summary = try BackupImporter.merge(backup, into: context)
+        #expect(summary.skippedPlants == [.init(id: fern.id, plantName: "Fern", homeName: "Anna's Flat")])
+        #expect(summary.isEmpty)
+        #expect(fern.species.isEmpty)
+        #expect(fern.notes.isEmpty)
+        #expect(fern.parent == nil)
+        #expect(fern.home == flat)
+        #expect(try context.fetchCount(FetchDescriptor<PlantEvent>()) == 0)
+        #expect(try context.fetchCount(FetchDescriptor<PestInfestation>()) == 0)
+        #expect(try context.fetchCount(FetchDescriptor<EventPhoto>()) == 0)
+    }
+
+    @Test func plantInAnEditableJoinedHomeIsStillUpdated() throws {
+        let context = target.mainContext
+        let flat = try makeViewOnlyHome(in: context)
+        flat.role = .editor
+        let fern = Plant(code: "FN-8H", name: "Fern", home: flat)
+        context.insert(fern)
+        try context.save()
+        var dto = plantDTO(code: "FN-8H")
+        dto.id = fern.id
+        dto.species = "Nephrolepis"
+
+        let summary = try BackupImporter.merge(oldBackup([dto]), into: context)
+        #expect(summary.skippedPlants.isEmpty)
+        #expect(summary.plantsUpdated == 1)
+        #expect(fern.species == "Nephrolepis")
+    }
+
+    /// The user's own plant must not get lost because somebody else's plant has the same code.
+    @Test func sameCodeInAViewOnlyHomeDoesNotSwallowAnOwnPlant() throws {
+        let context = target.mainContext
+        let personal = try context.ensurePersonalHome()
+        let flat = try makeViewOnlyHome(in: context)
+        context.insert(Plant(code: "FN-8H", name: "Fern", home: flat))
+        try context.save()
+
+        let backup = oldBackup([plantDTO(code: "FN-8H")])
+        #expect(try BackupImporter.needsHome(backup, in: context))
+        let summary = try BackupImporter.merge(backup, into: context)
+        #expect(summary.plantsAdded == 1)
+        #expect(summary.skippedPlants.isEmpty)
+        #expect(summary.codeChanges.map(\.oldCode) == ["FN-8H"])
+        #expect(personal.plants?.count == 1)
+        #expect(flat.plants?.count == 1)
+    }
 }

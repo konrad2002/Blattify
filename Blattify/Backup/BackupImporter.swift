@@ -9,13 +9,22 @@ struct ImportSummary: Equatable, Sendable {
         let newCode: String
     }
 
+    /// A plant of the backup that exists here in a home the user can only view.
+    struct SkippedPlant: Equatable, Sendable, Identifiable {
+        let id: UUID
+        let plantName: String
+        let homeName: String
+    }
+
     var plantsAdded = 0
     var plantsUpdated = 0
     var eventsAdded = 0
     var infestationsAdded = 0
     var photosAdded = 0
     var codeChanges: [CodeChange] = []
+    var skippedPlants: [SkippedPlant] = []
 
+    /// Nothing was changed (plants may have been skipped).
     var isEmpty: Bool {
         plantsAdded == 0 && plantsUpdated == 0 && eventsAdded == 0 && infestationsAdded == 0 && photosAdded == 0
     }
@@ -94,6 +103,8 @@ enum BackupImporter {
     /// 3. Events, infestations and photos are matched by `id`; missing ones are added, existing ones untouched.
     /// 4. Parent relations are resolved after all plants (only where the local plant has no parent).
     /// 5. A new plant whose code is already used (or retired) gets a newly generated code.
+    /// 6. Plants in homes the user can't edit are left alone, as changes would never reach the other
+    ///    members. They are only matched by `id`: the same code there belongs to somebody else's plant.
     /// - Parameter home: Home for new plants without a home in the backup (version 1) and for
     ///   retired codes; defaults to the personal home. Check `needsHome(_:in:)` first if the user's
     ///   selected home can't be edited.
@@ -135,6 +146,10 @@ enum BackupImporter {
         var updatedLocalIDs = Set<UUID>()
         for dto in snapshot.backup.plants {
             guard let plant = resolved[dto.id] else { continue }
+            if let home = plant.home, !home.canEdit() {
+                summary.skippedPlants.append(.init(id: plant.id, plantName: plant.name, homeName: home.displayName))
+                continue
+            }
             let isNew = newPlantIDs.contains(dto.id)
             var changed = !isNew && fillEmptyFields(of: plant, from: dto, files: snapshot.files)
 
@@ -184,7 +199,7 @@ enum BackupImporter {
         // 4. Parents, after all plants exist.
         for dto in snapshot.backup.plants {
             guard let parentID = dto.parentID,
-                  let plant = resolved[dto.id], plant.parent == nil,
+                  let plant = resolved[dto.id], plant.parent == nil, plant.home?.canEdit() ?? true,
                   let parent = resolved[parentID] ?? localByID[parentID],
                   !parent.isSelfOrDescendant(of: plant) else { continue }
             plant.parent = parent
@@ -217,11 +232,13 @@ enum BackupImporter {
         }
     }
 
-    /// Local plants for the imported ones (by imported `id`): matched by `id` first, then by `code`.
+    /// Local plants for the imported ones (by imported `id`): matched by `id` first, then by `code`
+    /// among the plants the user can edit.
     /// Each local plant matches at most one imported plant.
     private static func matches(for imported: [PlantDTO], among localPlants: [Plant]) -> [UUID: Plant] {
         let localByID = Dictionary(localPlants.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        let localByCode = Dictionary(localPlants.map { ($0.code, $0) }, uniquingKeysWith: { first, _ in first })
+        let editablePlants = localPlants.filter { $0.home?.canEdit() ?? true }
+        let localByCode = Dictionary(editablePlants.map { ($0.code, $0) }, uniquingKeysWith: { first, _ in first })
         var matches: [UUID: Plant] = [:]
         var matchedLocalIDs = Set<UUID>()
         for dto in imported {

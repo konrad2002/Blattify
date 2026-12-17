@@ -10,8 +10,11 @@ struct ImportSummaryView: View {
         NavigationStack {
             List {
                 if summary.isEmpty {
-                    Section {
-                        Label("Everything in the backup was already in Blattify.", systemImage: "checkmark.circle")
+                    // With skipped plants, the section below tells what happened.
+                    if summary.skippedPlants.isEmpty {
+                        Section {
+                            Label("Everything in the backup was already in Blattify.", systemImage: "checkmark.circle")
+                        }
                     }
                 } else {
                     Section {
@@ -40,6 +43,17 @@ struct ImportSummaryView: View {
                         Text("New codes")
                     } footer: {
                         Text("These codes were already used by other plants. Print new QR labels for them.")
+                    }
+                }
+                if !summary.skippedPlants.isEmpty {
+                    Section {
+                        ForEach(summary.skippedPlants) { skipped in
+                            LabeledContent(skipped.plantName, value: skipped.homeName)
+                        }
+                    } header: {
+                        Text("Skipped plants")
+                    } footer: {
+                        Text("You can only view these plants, so nothing from the backup was added to them.")
                     }
                 }
             }
@@ -72,6 +86,7 @@ extension ImportSummary: Identifiable {
 #Preview {
     ImportSummaryView(summary: ImportSummary(
         plantsAdded: 3, plantsUpdated: 1, eventsAdded: 120, infestationsAdded: 2, photosAdded: 14,
-        codeChanges: [.init(plantName: "Monty", oldCode: "MN-24", newCode: "QX-7K")]
+        codeChanges: [.init(plantName: "Monty", oldCode: "MN-24", newCode: "QX-7K")],
+        skippedPlants: [.init(id: UUID(), plantName: "Fern", homeName: "Anna's Flat")]
     ))
 }
